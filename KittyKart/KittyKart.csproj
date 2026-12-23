@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
-    <Version>0.1.0.0</Version>
+    <Version>0.2.0.0</Version>
     <Author>ventechxiv</Author>
     <Name>KittyKart</Name>
     <Punchline>A grocery list for crafters. Tell the kitty what you want to make!</Punchline>
     <Description>Write down what you want to craft. KittyKart works out the ingredients, tells you where to get each one, has GatherBuddy Reborn buy, gather, fish and craft what it can, and takes you to the monsters that drop the rest.
+
+Share a list with friends and watch everything come in live.
 
 Needs the GatherBuddy Reborn and vnavmesh plugins. Buying from vendors also needs Allagan Tools, and fishing needs AutoHook.</Description>
     <RepoUrl>https://github.com/ventechxiv/KittyKart</RepoUrl>

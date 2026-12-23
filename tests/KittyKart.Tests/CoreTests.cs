@@ -74,5 +74,5 @@ public class CoreTests
     }
 
     [Fact]
-    public void TheShippedChangelogHasThisVersion() => Assert.Contains(ReleaseNotes.LoadEmbedded(), e => e.Version == new Version(0, 1, 0, 0) && e.Lines.Count > 0);
+    public void TheShippedChangelogHasThisVersion() => Assert.Contains(ReleaseNotes.LoadEmbedded(), e => e.Version == new Version(0, 2, 0, 0) && e.Lines.Count > 0);
 }

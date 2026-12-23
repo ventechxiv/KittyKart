@@ -20,6 +20,8 @@ public sealed class CartWindow : Window
     private static readonly Coat[] Kitties = [Coat.OrangeTabby, Coat.Tuxedo, Coat.Calico, Coat.Siamese, Coat.Grey, Coat.Snow, Coat.Void, Coat.Cream, Coat.Chocolate, Coat.Lilac, Coat.Strawberry, Coat.Matcha, Coat.GalaxyKitty];
 
     private readonly Plugin plugin;
+    private string joinCode = "";
+    private bool openSharing;
     private string search = "";
     private string searched = "";
     private List<Craftable> results = [];
@@ -38,6 +40,11 @@ public sealed class CartWindow : Window
     private static float Scale => ImGuiHelpers.GlobalScale;
     private Configuration Config => this.plugin.Config;
     private Shopper Shopper => this.plugin.Shopper;
+    private SharedList? Shared => this.plugin.Shared;
+    private IReadOnlyList<CartEntry> Entries => this.plugin.List.Entries;
+
+    /// <summary>On a shared list others keep changing things anyway, so only crafting holds it still.</summary>
+    private bool ListLocked => this.Shared is { } shared ? !shared.Connected || this.Shopper.Stage == Stage.Crafting : this.Shopper.Stage != Stage.Idle;
     private Theme Theme => Theme.Of(this.Config.Theme);
 
     public override void PreDraw()
@@ -84,7 +91,7 @@ public sealed class CartWindow : Window
         }
         else
         {
-            var mood = this.Config.Entries.Count == 0 ? Mood.Asleep : this.Shopper.Stage == Stage.Idle ? Mood.Awake : Mood.Happy;
+            var mood = this.Entries.Count == 0 ? Mood.Asleep : this.Shopper.Stage == Stage.Idle ? Mood.Awake : Mood.Happy;
             CatPainter.Head(dl, start + new Vector2(size / 2, size * 0.56f), size * 0.8f, this.Config.Kitty, mood, time, lookAt: ImGui.GetMousePos(), accessory: Accessory.BellCollar);
         }
 
@@ -96,6 +103,166 @@ public sealed class CartWindow : Window
             using (ImRaii.PushColor(ImGuiCol.Text, this.Theme.Soft)) ImGui.TextWrapped(this.Speech());
             if (ImGui.SmallButton("Settings")) ImGui.OpenPopup("settings");
             this.SettingsPopup();
+            if (this.Shared == null)
+            {
+                ImGui.SameLine();
+                if (ImGui.SmallButton("Share or join a list")) this.openSharing = true;
+            }
+        }
+
+        // Opened from here so the button and the /kittykart join command use the same popup.
+        if (this.openSharing) ImGui.OpenPopup("sharing");
+        this.openSharing = false;
+        this.SharingPopup();
+        this.SharedBar();
+        if (this.plugin.SharingProblem is { } problem) ImGui.TextWrapped(problem);
+    }
+
+    // ---- sharing -----------------------------------------------------------------------------------
+
+    public void AskToJoin(string code) => (this.joinCode, this.openSharing) = (code, this.Shared == null);
+
+    private void SharingPopup()
+    {
+        using var popup = ImRaii.Popup("sharing");
+        if (!popup.Success) return;
+        if (this.Config.Nickname.Length == 0) this.Config.Nickname = Plugin.PlayerState.CharacterName.Split(' ')[0];
+        var name = this.Config.Nickname;
+        ImGui.SetNextItemWidth(190 * Scale);
+        if (ImGui.InputText("Your name on the list", ref name, SharedList.LongestName)) this.Config.Nickname = name;
+        if (ImGui.IsItemDeactivatedAfterEdit()) this.Config.Save();
+        using (ImRaii.PushColor(ImGuiCol.Text, this.Theme.Soft))
+        using (ImRaii.TextWrapPos(330 * Scale))
+            ImGui.TextWrapped("Everyone with the code sees this name, and how many of the list's ingredients you have in your bags. Nothing else is shared. Anyone with the code can change the list.");
+        ImGui.Separator();
+        using (ImRaii.Disabled(this.plugin.StartingToShare || this.Shopper.Stage != Stage.Idle || string.IsNullOrWhiteSpace(this.Config.Nickname)))
+        {
+            if (ImGui.Button(this.Config.Entries.Any(e => !e.Done) ? "Share my list" : "Start a shared list"))
+            {
+                this.Config.Save();
+                this.plugin.Share();
+                ImGui.CloseCurrentPopup();
+            }
+
+            Hint("Makes a copy to share. Your own list is still here when you leave.");
+            ImGui.Text("or");
+            ImGui.SetNextItemWidth(130 * Scale);
+            ImGui.InputTextWithHint("##code", "Code", ref this.joinCode, 16);
+            ImGui.SameLine();
+            if (ImGui.Button("Join") && this.plugin.Join(this.joinCode))
+            {
+                this.joinCode = "";
+                ImGui.CloseCurrentPopup();
+            }
+        }
+
+        if (this.plugin.SharingProblem is { } problem)
+            using (ImRaii.TextWrapPos(330 * Scale)) ImGui.TextWrapped(problem);
+    }
+
+    private void SharedBar()
+    {
+        if (this.plugin.StartingToShare) ImGui.TextDisabled("Making a shared list...");
+        if (this.Shared is not { } shared) return;
+        ImGui.AlignTextToFramePadding();
+        ImGui.Text($"Shared list {ShareServer.Pretty(shared.Code)}");
+        ImGui.SameLine();
+        if (ImGui.Button("Copy code")) ImGui.SetClipboardText(ShareServer.Pretty(shared.Code));
+        Hint("Send this to your friends. They join with \"Share or join a list\".");
+        ImGui.SameLine();
+        using (ImRaii.Disabled(this.Shopper.Stage != Stage.Idle))
+            if (ImGui.Button("Leave")) ImGui.OpenPopup("leave");
+        using (var popup = ImRaii.Popup("leave"))
+        {
+            if (popup.Success)
+            {
+                ImGui.Text("Your things stop counting, and you go back to your own list.");
+                if (ImGui.Button("Leave the list")) this.plugin.LeaveShared(forEveryone: false);
+                if (shared.Me?.Owner == true)
+                {
+                    ImGui.SameLine();
+                    if (ImGui.Button("End it for everyone")) this.plugin.LeaveShared(forEveryone: true);
+                }
+            }
+        }
+
+        if (!shared.Connected) ImGui.TextDisabled(shared.Loaded ? "Lost the connection. Trying again..." : "Connecting...");
+        if (shared.Problem is { } trouble) ImGui.TextWrapped(trouble);
+        var first = true;
+        foreach (var member in shared.Members.ToList())
+        {
+            using var id = ImRaii.PushId(member.Id);
+            var label = member.Id == shared.Me?.Id ? $"{member.Name} (you)" : member.Online ? member.Name : $"{member.Name} (away)";
+            if (!first)
+            {
+                ImGui.SameLine();
+                if (ImGui.GetContentRegionAvail().X < ImGui.CalcTextSize(label).X) ImGui.NewLine();
+            }
+
+            first = false;
+            using (ImRaii.PushColor(ImGuiCol.Text, member.Online ? this.Theme.Text : this.Theme.Soft)) ImGui.Text(label);
+            if (member.Online || !shared.Connected) continue;
+            Hint("Their things still count. Right-click to take them off the list.");
+            using var menu = ImRaii.ContextPopupItem("away");
+            if (menu.Success && ImGui.Selectable($"Take {member.Name} off the list")) shared.Forget(member.Id);
+        }
+    }
+
+    /// <summary>One ingredient on a shared list: who's getting it, and how far everybody is together.</summary>
+    private void TeamRow(SharedList shared, uint itemId, int have, int required, bool canClaim)
+    {
+        const float barWidth = 190;
+        if (canClaim)
+        {
+            ImGui.SameLine();
+            var by = shared.ClaimedBy(itemId);
+            var mine = shared.IsMine(itemId);
+            using (ImRaii.Disabled(!shared.Connected || (by is { Online: true } && !mine)))
+                if (ImGui.Checkbox("##mine", ref mine)) shared.Claim([itemId], mine);
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip(by == null || shared.IsMine(itemId) ? "I'll get this" : by.Online ? $"{by.Name} is getting this" : $"{by.Name} said they'd get this, but they're away. Tick it to take over.");
+            if (by != null && !shared.IsMine(itemId))
+            {
+                ImGui.SameLine();
+                ImGui.TextDisabled(by.Name);
+            }
+        }
+
+        ImGui.SameLine(Math.Max(ImGui.GetCursorPosX(), ImGui.GetContentRegionMax().X - (barWidth * Scale)));
+        var gain = shared.RecentGain(itemId, TimeSpan.FromSeconds(8));
+        var text = gain == null ? $"{have:N0} / {required:N0}" : $"{have:N0} / {required:N0}   {gain.Name} +{gain.Amount:N0}";
+        using (ImRaii.PushColor(ImGuiCol.PlotHistogram, gain == null ? this.Theme.Accent with { W = 0.55f } : this.Theme.Accent))
+            ImGui.ProgressBar(required == 0 ? 1 : Math.Min(1, have / (float)required), new Vector2(barWidth * Scale, ImGui.GetFrameHeight()), text);
+        if (!ImGui.IsItemHovered()) return;
+        var holders = shared.Members.Where(m => m.Have.GetValueOrDefault(itemId) > 0).Select(m => $"{m.Name}: {m.Have[itemId]:N0}").ToList();
+        ImGui.SetTooltip(holders.Count == 0 ? "Nobody has any yet" : string.Join("\n", holders));
+    }
+
+    private void TeamTools(SharedList shared, IReadOnlyList<ShelfItem> shelf)
+    {
+        using var disabled = ImRaii.Disabled(!shared.Connected || this.Shopper.Stage != Stage.Idle);
+        var free = shelf.Where(s => s.Aisle != Aisle.InBag && shared.ClaimedBy(s.Material.ItemId) is not { Online: true }).Select(s => s.Material.ItemId).ToList();
+        if (free.Count > 0 && ImGui.Button("I'll get the rest")) shared.Claim(free, true);
+        if (free.Count > 0) Hint("Ticks everything nobody else is getting.");
+        if (shared.Me is not { Claims.Count: > 0 } me) return;
+        if (free.Count > 0) ImGui.SameLine();
+        if (ImGui.Button("Untick mine")) shared.Claim(me.Claims.ToList(), false);
+    }
+
+    private void Halfway(SharedList shared)
+    {
+        var parts = shared.Needs.Where(n => n.Crafted).ToList();
+        if (parts.Count == 0) return;
+        ImGui.Spacing();
+        using var tree = ImRaii.TreeNode($"Made along the way ({parts.Count(p => p.Missing > 0)})###halfway");
+        if (!tree.Success) return;
+        foreach (var part in parts)
+        {
+            using var id = ImRaii.PushId((int)part.ItemId);
+            if (Plugin.Data.GetExcelSheet<Item>().GetRowOrDefault(part.ItemId) is not { } item) continue;
+            Icon(item.Icon);
+            ImGui.AlignTextToFramePadding();
+            ImGui.Text(item.Name.ExtractText());
+            this.TeamRow(shared, part.ItemId, part.Have, part.Required, canClaim: false);
         }
     }
 
@@ -104,6 +271,7 @@ public sealed class CartWindow : Window
         Stage.Buying => "Shopping!",
         Stage.Hunting => "On the prowl!",
         Stage.Fishing => "Fishy fishy fishy!",
+        Stage.Gathering => "Dig dig dig!",
         Stage.WaitingForYou => "Your turn, hooman!",
         Stage.Crafting => "Making biscuits!",
         _ => "What are we making?",
@@ -112,7 +280,7 @@ public sealed class CartWindow : Window
     private string Speech()
     {
         if (this.plugin.Hunter is { Message.Length: > 0 } hunter && (hunter.Travelling || this.Shopper.Stage is Stage.Idle or Stage.Hunting)) return hunter.Message;
-        if (this.Shopper.Status is { } status && this.Shopper.Stage is Stage.Crafting or Stage.Buying or Stage.Fishing)
+        if (this.Shopper.Status is { } status && this.Shopper.Stage is Stage.Crafting or Stage.Buying or Stage.Fishing or Stage.Gathering)
         {
             if (status.Paused) return $"Paused. {status.PauseReason}";
             if (status.AutoGatherStatus is { Length: > 0 } gathering) return $"Gathering: {gathering}";
@@ -121,7 +289,8 @@ public sealed class CartWindow : Window
         }
 
         if (this.Shopper.Message.Length > 0) return this.Shopper.Message;
-        return this.Config.Entries.Count == 0 ? "Zzz... search for something to craft and pop it in the kart." : "Press Go shopping when your list is ready.";
+        if (this.Shared != null && this.Entries.Count > 0) return "Tick what you'll get, and I'll fetch it. Everybody's bags count together.";
+        return this.Entries.Count == 0 ? "Zzz... search for something to craft and pop it in the kart." : "Press Go shopping when your list is ready.";
     }
 
     private void SettingsPopup()
@@ -170,7 +339,7 @@ public sealed class CartWindow : Window
 
     private void SearchBox()
     {
-        using var disabled = ImRaii.Disabled(this.Shopper.Stage != Stage.Idle);
+        using var disabled = ImRaii.Disabled(this.ListLocked);
         ImGui.SetNextItemWidth(90 * Scale);
         if (ImGui.InputInt("##quantity", ref this.quantity)) this.quantity = Math.Clamp(this.quantity, 1, CartEntry.Most);
         Hint("How many to make");
@@ -204,7 +373,8 @@ public sealed class CartWindow : Window
                 ImGui.SameLine();
                 if (ImGui.Button($"+ {recipe.Job}"))
                 {
-                    Cart.Add(this.Config.Entries, recipe.RecipeId, item.ItemId, this.quantity);
+                    if (this.Shared != null) this.Shared.Add([(recipe.RecipeId, this.quantity)]);
+                    else Cart.Add(this.Config.Entries, recipe.RecipeId, item.ItemId, this.quantity);
                     added = item;
                 }
             }
@@ -219,11 +389,11 @@ public sealed class CartWindow : Window
 
     private void List()
     {
-        var entries = this.Config.Entries;
+        var entries = this.Entries;
         if (entries.Count == 0) return;
         this.Heading("The list", entries.Count(e => !e.Done));
         CartEntry? remove = null;
-        using (ImRaii.Disabled(this.Shopper.Stage != Stage.Idle))
+        using (ImRaii.Disabled(this.ListLocked))
         {
             foreach (var entry in entries)
             {
@@ -235,7 +405,7 @@ public sealed class CartWindow : Window
                 var wanted = entry.Quantity;
                 ImGui.SetNextItemWidth(90 * Scale);
                 if (ImGui.InputInt("##wanted", ref wanted)) entry.Quantity = Math.Clamp(wanted, Math.Max(1, entry.Made), CartEntry.Most);
-                if (ImGui.IsItemDeactivatedAfterEdit()) this.Change(() => { });
+                if (ImGui.IsItemDeactivatedAfterEdit()) this.Change(() => this.Shared?.SetQuantity(entry.RecipeId, entry.Quantity));
                 ImGui.SameLine();
                 Icon(item.Icon);
                 ImGui.AlignTextToFramePadding();
@@ -248,17 +418,26 @@ public sealed class CartWindow : Window
                 ImGui.GetWindowDrawList().AddLine(left with { Y = middle }, right with { Y = middle }, ImGui.GetColorU32(this.Theme.Soft), 2 * Scale);
             }
 
-            if (entries.Any(e => e.Done) && ImGui.Button("Clear finished")) this.Change(() => entries.RemoveAll(e => e.Done));
+            if (entries.Any(e => e.Done) && ImGui.Button("Clear finished")) this.Change(() =>
+            {
+                if (this.Shared != null) this.Shared.ClearFinished();
+                else this.Config.Entries.RemoveAll(e => e.Done);
+            });
         }
 
-        if (remove != null) this.Change(() => entries.Remove(remove));
+        if (remove == null) return;
+        this.Change(() =>
+        {
+            if (this.Shared != null) this.Shared.Remove(remove.RecipeId);
+            else this.Config.Entries.Remove(remove);
+        });
     }
 
     // ---- ingredients -------------------------------------------------------------------------------
 
     private void Ingredients()
     {
-        if (this.Config.Entries.All(e => e.Done)) return;
+        if (this.Entries.All(e => e.Done)) return;
         this.MissingPlugins();
         if (!this.plugin.SourcesReady)
         {
@@ -270,13 +449,16 @@ public sealed class CartWindow : Window
 
         var shelf = this.Shopper.Shelf;
         if (this.Config.CatchFish && shelf.Any(s => s.Aisle == Aisle.FetchYourself && s.Origin.Fish != null) && this.plugin.CantFish is { } reason) ImGui.TextWrapped(reason);
-        this.Section(shelf, Aisle.FetchYourself, "You'll need to fetch", this.FetchRow);
+        var shared = this.Shared;
+        if (shared != null) this.TeamTools(shared, shelf);
+        this.Section(shelf, Aisle.FetchYourself, shared == null ? "You'll need to fetch" : "To fetch by hand", this.FetchRow);
         this.Section(shelf, Aisle.Hunt, "Monsters to hunt", this.HuntRow);
         var cost = shelf.Where(s => s.Aisle == Aisle.Buy).Sum(s => (long)s.Origin.GilPrice * s.Material.Missing);
-        this.Section(shelf, Aisle.Buy, $"Kitty will buy (about {cost:N0} gil)", this.PlainRow);
-        this.Section(shelf, Aisle.Fish, "Kitty will catch", this.FishRow);
-        this.Section(shelf, Aisle.Gather, "Kitty will gather", this.PlainRow);
-        this.Section(shelf, Aisle.InBag, "Already in your bag", this.PlainRow);
+        this.Section(shelf, Aisle.Buy, $"{(shared == null ? "Kitty will buy" : "To buy")} (about {cost:N0} gil)", this.PlainRow);
+        this.Section(shelf, Aisle.Fish, shared == null ? "Kitty will catch" : "To catch", this.FishRow);
+        this.Section(shelf, Aisle.Gather, shared == null ? "Kitty will gather" : "To gather", this.PlainRow);
+        if (shared != null) this.Halfway(shared);
+        this.Section(shelf, Aisle.InBag, shared == null ? "Already in your bag" : "Collected", this.PlainRow);
     }
 
     private void MissingPlugins()
@@ -303,6 +485,13 @@ public sealed class CartWindow : Window
         if (Plugin.Data.GetExcelSheet<Item>().GetRowOrDefault(item.Material.ItemId) is { } row) Icon(row.Icon);
         ImGui.AlignTextToFramePadding();
         ImGui.Text(item.Material.Name);
+        // Bait is only for whoever is fishing, so it isn't part of the shared count.
+        if (this.Shared is { } shared && shared.Needs.Any(n => n.ItemId == item.Material.ItemId))
+        {
+            this.TeamRow(shared, item.Material.ItemId, item.Material.InBag, item.Material.Required, canClaim: item.Aisle != Aisle.InBag);
+            return;
+        }
+
         ImGui.SameLine();
         ImGui.TextDisabled($"{item.Material.InBag:N0} / {item.Material.Required:N0}");
     }
@@ -388,10 +577,19 @@ public sealed class CartWindow : Window
         var height = 40 * Scale;
         if (this.Shopper.Stage == Stage.Idle && !this.plugin.Hunter.Travelling)
         {
-            var ready = this.plugin.SourcesReady && this.plugin.GatherBuddy.Available && this.Config.Entries.Any(e => !e.Done);
+            var ready = this.plugin.SourcesReady && this.plugin.GatherBuddy.Available && this.Entries.Any(e => !e.Done);
             using var disabled = ImRaii.Disabled(!ready);
             using var colour = ImRaii.PushColor(ImGuiCol.Button, this.Theme.Accent).Push(ImGuiCol.Text, this.Theme.OnAccent);
-            if (ImGui.Button("Go shopping!", new Vector2(-1, height))) this.plugin.Begin();
+            var width = -1f;
+            if (this.Shared != null)
+            {
+                width = (ImGui.GetContentRegionAvail().X - ImGui.GetStyle().ItemSpacing.X) / 2;
+                if (ImGui.Button("Craft it all!", new Vector2(width, height))) this.Shopper.CraftForEveryone();
+                Hint("For whoever is crafting, once everybody has traded you the ingredients.");
+                ImGui.SameLine();
+            }
+
+            if (ImGui.Button(this.Shared == null ? "Go shopping!" : "Get what I ticked!", new Vector2(width, height))) this.plugin.Begin();
             var paw = new Vector2(ImGui.GetItemRectMin().X + height, (ImGui.GetItemRectMin().Y + ImGui.GetItemRectMax().Y) / 2);
             CatPainter.Paw(ImGui.GetWindowDrawList(), paw, 22 * Scale, ImGui.GetColorU32(this.Theme.OnAccent));
             return;

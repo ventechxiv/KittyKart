@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using KittyKart.Core;
 using Lumina.Excel.Sheets;
 
 namespace KittyKart.Game;
@@ -15,6 +16,8 @@ public sealed class RecipeBook
     private const uint FirstCraftingJob = 8;
     private readonly List<Craftable> all;
     private readonly Dictionary<uint, Craftable> byRecipe = [];
+    private readonly Dictionary<uint, uint> byItem;
+    private readonly Dictionary<uint, RecipeInfo> infos = [];
 
     public RecipeBook()
     {
@@ -27,9 +30,21 @@ public sealed class RecipeBook
         foreach (var item in this.all)
         foreach (var recipe in item.Recipes)
             this.byRecipe[recipe.RecipeId] = item;
+        this.byItem = this.all.ToDictionary(c => c.ItemId, c => c.Recipes.Min(r => r.RecipeId));
     }
 
     public Craftable? Of(uint recipeId) => this.byRecipe.GetValueOrDefault(recipeId);
+
+    public RecipeInfo? Info(uint recipeId)
+    {
+        if (this.infos.TryGetValue(recipeId, out var known)) return known;
+        if (Plugin.Data.GetExcelSheet<Recipe>().GetRowOrDefault(recipeId) is not { ItemResult.RowId: > 0 } recipe) return null;
+        var ingredients = recipe.Ingredient.Zip(recipe.AmountIngredient).Where(i => i.First.RowId is > 0 and not uint.MaxValue && i.Second > 0).Select(i => new Ingredient(i.First.RowId, i.Second)).ToList();
+        return this.infos[recipeId] = new RecipeInfo(recipeId, recipe.ItemResult.RowId, Math.Max(1, (int)recipe.AmountResult), ingredients);
+    }
+
+    /// <summary>How to make an item. The first recipe wins, so everybody on a shared list picks the same one.</summary>
+    public RecipeInfo? For(uint itemId) => this.byItem.TryGetValue(itemId, out var recipe) ? this.Info(recipe) : null;
 
     /// <summary>Every word has to appear. Names that start with the search come first, then short names.</summary>
     public List<Craftable> Search(string text, int most)

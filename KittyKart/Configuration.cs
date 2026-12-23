@@ -24,6 +24,11 @@ public class Configuration : IPluginConfiguration
 
     /// <summary>A crafting run that was still going when the plugin closed.</summary>
     public string CraftingRun { get; set; } = "";
+    /// <summary>The shared list you're on, or null.</summary>
+    public SharedListSettings? Shared { get; set; }
+
+    /// <summary>What friends on a shared list see you as. Asked for before sharing.</summary>
+    public string Nickname { get; set; } = "";
     public string LastSeenChangelog { get; set; } = "";
 
     public void Save() => Plugin.PluginInterface.SavePluginConfig(this);

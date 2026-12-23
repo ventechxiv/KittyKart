@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0.0 — 2026-12-22
+
+- **Shared lists!** Share your list, send friends the code, and collect together. Everybody's bags count, and the numbers go up live as people pick things up.
+- Tick what you'll get, so nobody fetches the same thing twice. The kitty then only gets what you ticked.
+- Once somebody has all the ingredients, "Craft it all!" makes the list and crosses it off for everyone.
+- Join with "Share or join a list", or type /kittykart join and the code.
+- Type /kk instead of /kittykart. It does all the same things.
+
 ## 0.1.0.0 — first version
 
 - Write a list of things to craft, and see every ingredient you still need.

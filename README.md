@@ -36,6 +36,20 @@ please [report](https://github.com/ventechxiv/KittyKart/issues) what goes wrong.
 
 You still need the right job levels, gear, and master and folklore books.
 
+## Sharing a list
+
+Click **Share or join a list**, then **Share my list**, and send your friends the code. They enter it in the same place.
+
+- Everybody's bags count together, live. Point at a bar to see who has what.
+- Tick what you'll get, then press **Get what I ticked!** The kitty fetches those for you.
+- Trade everything to whoever is crafting. They press **Craft it all!**, and it's crossed off for everyone.
+- When somebody goes offline, what they had still counts. Right-click their name to take them off the list.
+- Up to 16 players. Leaving takes you back to your own list, which stays as it was.
+
+Everyone with the code sees the name you type in and how many of the list's ingredients are in your bags, and can change
+the list. That goes through KittyKart's server on Cloudflare, which forgets a list after 30 days without use. Nothing is
+sent unless you share or join a list.
+
 ## Commands
 
 | Command | What it does |
@@ -43,7 +57,10 @@ You still need the right job levels, gear, and master and folklore books.
 | `/kittykart` | Open or close the kart |
 | `/kittykart go` | Go shopping |
 | `/kittykart stop` | Stop everything |
+| `/kittykart join ABCD-2345` | Join a shared list |
 | `/kittykart changelog` | What's new |
+
+`/kk` works too, for all of these.
 
 ## Good to know
 
@@ -64,6 +81,7 @@ You need the [.NET 10 SDK](https://dotnet.microsoft.com/download), and to have s
 Double-click `build.bat`, then add the path it prints under **Dev Plugin Locations** in `/xlsettings` > **Experimental**.
 
 - Tests: `dotnet test --project tests/KittyKart.Tests`
+- The sharing server: [docs/SHARING.md](docs/SHARING.md)
 - Check item sources against your game files: `dotnet run --project tools/Probe -- "<game folder>/game/sqpack" "Gaja Hide"`
 
 ## Credits

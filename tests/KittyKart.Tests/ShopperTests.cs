@@ -38,6 +38,7 @@ public class ShopperTests
     private readonly Shopper shopper;
     private readonly Dictionary<uint, int> bag = [];
     private bool catchFish = true;
+    private IShoppingList? current;
     private DateTime now = new(2026, 12, 22);
 
     public ShopperTests() => this.shopper = new Shopper(this.gb, this.feet, id => id switch
@@ -46,7 +47,7 @@ public class ShopperTests
         Fish => ItemOrigin.Unknown with { Fish = new(false, false, [new(Worm, "Worm")]) },
         Hide or Hide2 => new(false, 0, [Beast], []),
         _ => ItemOrigin.Unknown,
-    }, id => this.bag.GetValueOrDefault(id), this.list, () => new(false, true, false, this.catchFish), () => { });
+    }, id => this.bag.GetValueOrDefault(id), () => this.current ?? new OwnList(this.list), () => new(false, true, false, this.catchFish), () => { });
 
     private static PlanMaterial Need(uint id, bool gathers = false, bool vendor = false, string source = "Other") => new() { ItemId = id, Name = $"#{id}", Required = 3, Missing = 3, VulcanGathers = gathers, VendorBuyable = vendor, Source = source };
 
@@ -170,7 +171,7 @@ public class ShopperTests
         this.gb.Materials[0].Missing = 0;
         this.Wait();
         Assert.Equal(Stage.Crafting, this.shopper.Stage);
-        Assert.Equal([RunKind.Vendor, RunKind.Fishing, RunKind.Crafting], this.gb.Started);
+        Assert.Equal([RunKind.Vendor, RunKind.Gathering, RunKind.Crafting], this.gb.Started);
     }
 
     [Fact]
@@ -209,7 +210,7 @@ public class ShopperTests
         Assert.Equal(Stage.Fishing, this.shopper.Stage);
         this.Wait(40);
         Assert.Equal((Stage.Idle, true), (this.shopper.Stage, this.shopper.Failed));
-        Assert.Equal([RunKind.Fishing], this.gb.Stopped);
+        Assert.Equal([RunKind.Gathering], this.gb.Stopped);
     }
 
     [Fact]
@@ -239,5 +240,55 @@ public class ShopperTests
         this.gb.Available = false;
         this.shopper.Begin();
         Assert.Equal((Stage.Idle, true), (this.shopper.Stage, this.shopper.Failed));
+    }
+
+    private sealed class Team : IShoppingList
+    {
+        public IReadOnlyList<CartEntry> Entries { get; } = [new() { RecipeId = 100, Quantity = 1 }];
+        public List<PlanMaterial> Materials = [];
+        public HashSet<uint> Mine = [];
+        public RunReply? CrossedOff;
+        public IReadOnlyList<PlanMaterial> TeamMaterials => this.Materials;
+        public bool IsMine(uint itemId) => this.Mine.Contains(itemId);
+        public void CraftingStarted() { }
+        public void CrossOff(RunReply result) => this.CrossedOff = result;
+    }
+
+    [Fact]
+    public void OnASharedListItOnlyFetchesWhatYouTickedAndNeverCraftsByItself()
+    {
+        var ore = Need(Ore, gathers: true);
+        ore.BagTarget = 11; // Others have some, and this player holds 8 already.
+        var team = new Team { Materials = [ore, Need(Vinegar, vendor: true), Need(Hide), Need(Tomestone)] };
+        this.current = team;
+        this.shopper.Begin();
+        Assert.Equal((Stage.Idle, "Tick the things you'll get first."), (this.shopper.Stage, this.shopper.Message));
+        team.Mine = [Ore];
+        this.shopper.Begin();
+        Assert.Equal(Stage.Gathering, this.shopper.Stage);
+        Assert.Contains("\"itemId\":1,\"quantity\":11}]", this.gb.LastRequest);
+        ore.Missing = 0;
+        this.gb.NextResult = new() { Ok = true, State = "completed" };
+        this.Wait();
+        Assert.Equal((Stage.Idle, false), (this.shopper.Stage, this.shopper.Failed));
+        Assert.Equal([RunKind.Gathering], this.gb.Started);
+        Assert.Empty(this.feet.Hunts);
+    }
+
+    [Fact]
+    public void CraftingForEveryoneNeedsItAllInYourOwnBag()
+    {
+        var team = new Team();
+        this.current = team;
+        this.gb.Materials = [Need(Ore, gathers: true)];
+        this.shopper.CraftForEveryone();
+        Assert.Equal((Stage.Idle, true), (this.shopper.Stage, this.shopper.Failed));
+        Assert.Contains("3 #1", this.shopper.Message);
+        this.gb.Materials[0].Missing = 0;
+        this.shopper.CraftForEveryone();
+        Assert.Equal(Stage.Crafting, this.shopper.Stage);
+        this.gb.NextResult = new() { Ok = true, State = "completed" };
+        this.Wait();
+        Assert.NotNull(team.CrossedOff);
     }
 }

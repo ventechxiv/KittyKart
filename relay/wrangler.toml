@@ -1,0 +1,13 @@
+# KittyKart's sharing server. How to deploy it: ../docs/SHARING.md
+name = "kittykart-relay"
+main = "src/index.ts"
+compatibility_date = "2025-09-01"
+
+[[durable_objects.bindings]]
+name = "LISTS"
+class_name = "SharedList"
+
+# SQLite-backed Durable Objects are the ones the free plan has.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SharedList"]

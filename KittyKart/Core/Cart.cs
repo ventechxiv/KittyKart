@@ -61,7 +61,7 @@ public static class Cart
     {
         if (material.Missing <= 0) return Aisle.InBag;
         // Fish get their own trip, because they need bait first.
-        if (material.VulcanGathers && material.Source != "Fish") return Aisle.Gather;
+        if (material.VulcanGathers && material.Source != "Fish" && !cantFetch.Contains(material.ItemId)) return Aisle.Gather;
         if (material.VendorBuyable && origin.SoldForGil && !cantFetch.Contains(material.ItemId)) return Aisle.Buy;
         if (catchFish && material.VulcanGathers && origin.Fish != null && !cantFetch.Contains(material.ItemId)) return Aisle.Fish;
         return origin.Monsters.Count > 0 ? Aisle.Hunt : Aisle.FetchYourself;
