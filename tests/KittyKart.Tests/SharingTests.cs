@@ -195,6 +195,8 @@ public class SharingServerTests
 
         foreach (var p in players) p.List.Claim([1], true);
         await Until(players, () => players.All(p => p.List.Members.Count(m => m.Claims.Contains(1)) == 1), "one kitty gets the item");
+        Assert.Single(players.Select(p => p.List.ClaimedBy(1)!.Name).Distinct()); // Everybody sees the same name on it.
+        Assert.Single(players, p => p.List.IsMine(1));
 
         foreach (var p in players) p.Bag[1] = 4;
         await Until(players, () => players.All(p => p.Missing(1) == 8), "everybody's items count");

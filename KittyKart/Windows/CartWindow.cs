@@ -20,6 +20,7 @@ public sealed class CartWindow : Window
     private static readonly Coat[] Kitties = [Coat.OrangeTabby, Coat.Tuxedo, Coat.Calico, Coat.Siamese, Coat.Grey, Coat.Snow, Coat.Void, Coat.Cream, Coat.Chocolate, Coat.Lilac, Coat.Strawberry, Coat.Matcha, Coat.GalaxyKitty];
 
     private readonly Plugin plugin;
+    private string listName = "";
     private string joinCode = "";
     private bool openSharing;
     private string search = "";
@@ -177,6 +178,13 @@ public sealed class CartWindow : Window
             if (popup.Success)
             {
                 ImGui.Text("Your things stop counting, and you go back to your own list.");
+                if (shared.Entries.Any(e => !e.Done))
+                {
+                    if (ImGui.Button("Save what's left and leave")) this.plugin.LeaveShared(forEveryone: false, keepCopy: true);
+                    Hint("Puts a copy of the unfinished things with your own lists.");
+                    ImGui.SameLine();
+                }
+
                 if (ImGui.Button("Leave the list")) this.plugin.LeaveShared(forEveryone: false);
                 if (shared.Me?.Owner == true)
                 {
@@ -212,27 +220,36 @@ public sealed class CartWindow : Window
     private void TeamRow(SharedList shared, uint itemId, int have, int required, bool canClaim)
     {
         const float barWidth = 190;
+        var by = canClaim ? shared.ClaimedBy(itemId) : null;
+        var mine = shared.IsMine(itemId);
         if (canClaim)
         {
             ImGui.SameLine();
-            var by = shared.ClaimedBy(itemId);
-            var mine = shared.IsMine(itemId);
+            var tick = mine;
             using (ImRaii.Disabled(!shared.Connected || (by is { Online: true } && !mine)))
-                if (ImGui.Checkbox("##mine", ref mine)) shared.Claim([itemId], mine);
-            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip(by == null || shared.IsMine(itemId) ? "I'll get this" : by.Online ? $"{by.Name} is getting this" : $"{by.Name} said they'd get this, but they're away. Tick it to take over.");
-            if (by != null && !shared.IsMine(itemId))
-            {
-                ImGui.SameLine();
-                ImGui.TextDisabled(by.Name);
-            }
+                if (ImGui.Checkbox("##mine", ref tick)) shared.Claim([itemId], tick);
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip(by == null || mine ? "I'll get this" : by.Online ? $"{by.Name} is getting this" : $"{by.Name} said they'd get this, but they're away. Tick it to take over.");
         }
 
-        ImGui.SameLine(Math.Max(ImGui.GetCursorPosX(), ImGui.GetContentRegionMax().X - (barWidth * Scale)));
+        // Bars line up on the right. When a long name is in the way, the bar goes on its own line instead of over it.
+        ImGui.SameLine();
+        var barStart = ImGui.GetContentRegionMax().X - (barWidth * Scale);
+        if (ImGui.GetCursorPosX() > barStart) ImGui.NewLine();
+        ImGui.SetCursorPosX(Math.Max(ImGui.GetCursorPosX(), barStart));
         var gain = shared.RecentGain(itemId, TimeSpan.FromSeconds(8));
         var text = gain == null ? $"{have:N0} / {required:N0}" : $"{have:N0} / {required:N0}   {gain.Name} +{gain.Amount:N0}";
         using (ImRaii.PushColor(ImGuiCol.PlotHistogram, gain == null ? this.Theme.Accent with { W = 0.55f } : this.Theme.Accent))
             ImGui.ProgressBar(required == 0 ? 1 : Math.Min(1, have / (float)required), new Vector2(barWidth * Scale, ImGui.GetFrameHeight()), text);
-        if (!ImGui.IsItemHovered()) return;
+        var pointing = ImGui.IsItemHovered();
+        if (by != null)
+        {
+            // On its own line, so everybody can see at a glance who's on what.
+            using var indent = ImRaii.PushIndent(ImGui.GetFrameHeightWithSpacing(), false);
+            using var colour = ImRaii.PushColor(ImGuiCol.Text, by.Online || mine ? this.Theme.Text : this.Theme.Soft);
+            ImGui.TextWrapped(mine ? "You're getting this" : by.Online ? $"{by.Name} is getting this" : $"{by.Name} was getting this, but they're away");
+        }
+
+        if (!pointing) return;
         var holders = shared.Members.Where(m => m.Have.GetValueOrDefault(itemId) > 0).Select(m => $"{m.Name}: {m.Have[itemId]:N0}").ToList();
         ImGui.SetTooltip(holders.Count == 0 ? "Nobody has any yet" : string.Join("\n", holders));
     }
@@ -387,9 +404,71 @@ public sealed class CartWindow : Window
 
     // ---- the list ----------------------------------------------------------------------------------
 
+    /// <summary>Your own lists. They're always saved, so switching never loses anything.</summary>
+    private void ListPicker()
+    {
+        var book = this.Config.Lists;
+        var open = this.Config.Entries;
+        using var disabled = ImRaii.Disabled(this.Shopper.Stage != Stage.Idle);
+        ImGui.SetNextItemWidth(230 * Scale);
+        SavedList? picked = null;
+        using (var combo = ImRaii.Combo("##lists", book.Name))
+        {
+            if (combo.Success)
+            {
+                ImGui.Selectable($"{book.Name}###open", true);
+                for (var i = 0; i < book.Others.Count; i++)
+                {
+                    var list = book.Others[i];
+                    var left = list.Entries.Count(e => !e.Done);
+                    if (ImGui.Selectable($"{list.Name} ({(left == 0 ? "finished" : $"{left} to make")})###list{i}")) picked = list;
+                }
+            }
+        }
+
+        Hint("Your lists are saved by themselves, with what's already made.");
+        if (picked != null) this.Change(() => book.Open(open, picked));
+
+        ImGui.SameLine();
+        if (ImGui.Button("New")) this.AskForName("new list", "");
+        ImGui.SameLine();
+        if (ImGui.Button("Rename")) this.AskForName("rename list", book.Name);
+        ImGui.SameLine();
+        if (ImGui.Button("Delete")) ImGui.OpenPopup("delete list");
+
+        if (this.NamePopup("new list", "Start it")) this.Change(() => book.StartNew(open, this.listName));
+        if (this.NamePopup("rename list", "Rename")) this.Change(() => book.Rename(this.listName));
+        using var popup = ImRaii.Popup("delete list");
+        if (!popup.Success) return;
+        ImGui.Text($"Delete \"{book.Name}\" for good?");
+        if (!ImGui.Button("Delete it")) return;
+        this.Change(() => book.DeleteOpen(open));
+        ImGui.CloseCurrentPopup();
+    }
+
+    private void AskForName(string popup, string name)
+    {
+        this.listName = name;
+        ImGui.OpenPopup(popup);
+    }
+
+    private bool NamePopup(string id, string button)
+    {
+        using var popup = ImRaii.Popup(id);
+        if (!popup.Success) return false;
+        if (ImGui.IsWindowAppearing()) ImGui.SetKeyboardFocusHere();
+        ImGui.SetNextItemWidth(220 * Scale);
+        var done = ImGui.InputTextWithHint("##name", "Name", ref this.listName, ListBook.LongestName, ImGuiInputTextFlags.EnterReturnsTrue);
+        ImGui.SameLine();
+        done |= ImGui.Button(button);
+        if (done) ImGui.CloseCurrentPopup();
+        return done;
+    }
+
     private void List()
     {
         var entries = this.Entries;
+        if (this.Shared == null) this.ListPicker();
         if (entries.Count == 0) return;
         this.Heading("The list", entries.Count(e => !e.Done));
         CartEntry? remove = null;

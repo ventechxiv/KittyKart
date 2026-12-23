@@ -36,6 +36,11 @@ please [report](https://github.com/ventechxiv/KittyKart/issues) what goes wrong.
 
 You still need the right job levels, gear, and master and folklore books.
 
+## Your lists
+
+Click **New** to start another list, and pick one from the drop-down to switch. Every list is saved by itself, finished or
+not, with what's already made. You can switch whenever the kitty isn't busy.
+
 ## Sharing a list
 
 Click **Share or join a list**, then **Share my list**, and send your friends the code. They enter it in the same place.
@@ -44,6 +49,7 @@ Click **Share or join a list**, then **Share my list**, and send your friends th
 - Tick what you'll get, then press **Get what I ticked!** The kitty fetches those for you.
 - Trade everything to whoever is crafting. They press **Craft it all!**, and it's crossed off for everyone.
 - When somebody goes offline, what they had still counts. Right-click their name to take them off the list.
+- **Leave** can save what's left as one of your own lists. That copy is only yours.
 - Up to 16 players. Leaving takes you back to your own list, which stays as it was.
 
 Everyone with the code sees the name you type in and how many of the list's ingredients are in your bags, and can change

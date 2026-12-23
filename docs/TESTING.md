@@ -25,6 +25,13 @@ The plugin loads and its window opens in game without errors. None of the checks
 16. Reload the plugin while on a shared list: it reconnects as the same player.
 17. Leave: your own list is back, unchanged.
 
+### Saved lists (0.3.0.0)
+
+18. Your list from before the update is still there, as "My list".
+19. Make a second list, switch back and forth, and restart the game: both keep their items, amounts and progress.
+20. Rename and delete. Deleting the last one leaves an empty "My list".
+21. Leave a shared list with "Save what's left and leave": the copy is in the drop-down.
+
 ## Self-audit, 2026-12-22
 
 - GatherBuddy Reborn skips recipes with missing ingredients, so crafting is only started once nothing is missing.

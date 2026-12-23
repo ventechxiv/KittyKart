@@ -184,13 +184,17 @@ public sealed class Plugin : IDalamudPlugin
     }
 
     /// <param name="forEveryone">Ends the list instead of only leaving it.</param>
-    public void LeaveShared(bool forEveryone)
+    public void LeaveShared(bool forEveryone, bool keepCopy = false)
     {
         if (this.Shared == null || this.Shopper.Stage != Stage.Idle) return;
+        if (keepCopy) this.KeepShared();
         if (forEveryone) this.Shared.End();
         else this.Shared.Leave();
         this.CloseShared(null);
     }
+
+    /// <summary>Saves what's left of the shared list with your own lists.</summary>
+    public bool KeepShared() => this.Shared is { } shared && this.Config.Lists.KeepCopy($"Shared {ShareServer.Pretty(shared.Code)}", shared.Entries);
 
     private List<(uint RecipeId, int Quantity)>? toShare;
 
@@ -222,7 +226,9 @@ public sealed class Plugin : IDalamudPlugin
         if (shared.Ended is not { } why) return;
         // Crafting may finish what it started.
         if (this.Shopper.Stage != Stage.Crafting) this.Shopper.Stop();
-        if (this.Shopper.Stage == Stage.Idle) this.CloseShared(why);
+        if (this.Shopper.Stage != Stage.Idle) return;
+        // Nobody chose to lose this list, so keep what's left of it.
+        this.CloseShared(this.KeepShared() ? $"{why} I saved what's left of it with your lists." : why);
     }
 
     private PlanMaterial Describe(uint itemId)

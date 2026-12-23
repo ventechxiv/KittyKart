@@ -12,7 +12,9 @@ public enum ThemeName { StrawberryMilk, MatchaCat, MidnightZoomies, BlueberryCre
 public class Configuration : IPluginConfiguration
 {
     public int Version { get; set; } = 1;
+    /// <summary>The open list. <see cref="Lists"/> has its name and the other ones.</summary>
     public List<CartEntry> Entries { get; set; } = [];
+    public ListBook Lists { get; set; } = new();
     public ThemeName Theme { get; set; } = ThemeName.StrawberryMilk;
     public Coat Kitty { get; set; } = Coat.OrangeTabby;
     public bool UseHqIngredients { get; set; }
