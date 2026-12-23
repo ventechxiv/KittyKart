@@ -1,0 +1,26 @@
+# In-game checks for 0.1.0.0
+
+The plugin loads and its window opens in game without errors. None of the checks below have been reported yet. The list logic is unit tested, and item sources were checked against the real game files.
+
+1. `/kittykart` opens. Search, add, change amounts and remove. The theme and kitty can be changed.
+2. With GatherBuddy Reborn on, ingredients appear in the right sections with correct counts.
+3. An item needing a monster drop: **Map** flags the right place, and **Go!** teleports, mounts and flies there.
+   Try one flying zone, one zone without flying, and one spot under a roof or on a layered map.
+4. **Next spot** changes place. **Stop** stops the movement at once.
+5. A small full run: one vendor item and one gathered item, through to the finished craft being crossed off.
+6. A run with a monster drop: it moves on by itself after the last drop, including when you're still in combat.
+7. **Stop** in the middle of crafting crosses off only what was made.
+8. Reload the plugin while crafting: it picks the run up again.
+9. A rod fish without its bait in your bag: the kitty buys bait, fishes, then moves on to crafting by itself.
+10. A spearfishing item, and stopping in the middle of fishing.
+11. With GatherBuddy Reborn's fishing opt-in off, the fish moves to "You'll need to fetch" with an explanation.
+
+## Self-audit, 2026-12-22
+
+- GatherBuddy Reborn skips recipes with missing ingredients, so crafting is only started once nothing is missing.
+- An item a vendor can't supply is tried once, then handed to the player, so it can't loop on buying.
+- GatherBuddy Reborn never casts without the right bait and doesn't report it, so bait is bought before the trip, and the
+  trip is stopped a minute after the bait runs out. It never buys more by itself, so a rare fish can't drain your gil.
+- Travel always stops before GatherBuddy Reborn starts, so two things never steer at once.
+- Spawn data has no reliable height. The ground is searched from the sky down, so layered zones may pick the wrong level.
+  Heading for the first real monster in sight makes up for some of that.

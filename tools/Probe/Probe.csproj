@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Runs the plugin's own item lookup against the installed game's data. Read-only. -->
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0-windows</TargetFramework><Nullable>enable</Nullable><DalamudDev>$(AppData)\XIVLauncher\addon\Hooks\dev\</DalamudDev></PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(DalamudDev)Lumina.dll" /><Reference Include="$(DalamudDev)Lumina.Excel.dll" />
+    <PackageReference Include="LuminaSupplemental.Excel" Version="7.0.1" ExcludeAssets="none" />
+    <Compile Include="..\..\KittyKart\Core\*.cs" Exclude="..\..\KittyKart\Core\Cats.cs;..\..\KittyKart\Core\ReleaseNotes.cs" LinkBase="Core" />
+    <EmbeddedResource Include="..\..\KittyKart\Data\fish.csv" LogicalName="KittyKart.fish.csv" />
+    <Compile Include="..\..\KittyKart\Data\*.cs" LinkBase="Data" />
+  </ItemGroup>
+</Project>
