@@ -29,6 +29,12 @@ public sealed class PlanMaterial
     public bool VulcanGathers { get; set; }
     public bool VendorBuyable { get; set; }
     public bool Marketable { get; set; }
+
+    /// <summary>How many this player's own bag should end up with, when that isn't simply what's required.</summary>
+    [JsonIgnore]
+    public int? BagTarget { get; set; }
+    [JsonIgnore]
+    public int ToHold => this.BagTarget ?? this.Required;
 }
 
 /// <summary>The answer to starting a run, and the result once it ends.</summary>
@@ -112,14 +118,14 @@ public static class GatherBuddyMessages
     public static string VendorRequest(IEnumerable<PlanMaterial> materials) => JsonSerializer.Serialize(new
     {
         Name = "KittyKart",
-        Items = materials.Select(m => new { m.ItemId, Quantity = m.Required }),
+        Items = materials.Select(m => new { m.ItemId, Quantity = m.ToHold }),
         GilOnly = true,
     }, Options);
 
     /// <summary>These quantities are totals to have in the bag too.</summary>
-    public static string FishingRequest(IEnumerable<PlanMaterial> fish) => JsonSerializer.Serialize(new
+    public static string GatheringRequest(IEnumerable<PlanMaterial> materials) => JsonSerializer.Serialize(new
     {
         Name = "KittyKart",
-        Items = fish.Select(m => new { m.ItemId, Quantity = m.Required }),
+        Items = materials.Select(m => new { m.ItemId, Quantity = m.ToHold }),
     }, Options);
 }
