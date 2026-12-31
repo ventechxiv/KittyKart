@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.1.0 — 2026-12-31
+
+Fixes for shared lists:
+
+- The kitty no longer runs off to hunt something it just bought or gathered.
+- While somebody crafts for everyone, the ingredients they use up aren't asked for again.
+- Leaving or ending a shared list works without a connection too. The kitty tells the others as soon as it's back online.
+- Finished crafts always reach the others, even when the server is busy.
+- Messages like "Tofu is still here" go away by themselves.
+- If your list is too long to share, you're told so. A shared list holds up to 100 things.
+
 ## 0.3.0.0 — 2026-12-22
 
 - **Keep more than one list!** Give your lists names and switch between them. They're saved by themselves, and remember what's already made.

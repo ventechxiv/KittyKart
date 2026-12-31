@@ -115,6 +115,127 @@ public class SharingTests
         Assert.Empty(this.settings.Unsent);
     }
 
+    [Fact]
+    public void WhatACrafterUsesUpIsNotCollectedAgain()
+    {
+        using var list = this.Open();
+        this.link.Inbox.Enqueue(new(State));
+        this.Tick(list, new() { [Ore] = 7, [Hide] = 2 });
+        Assert.All(list.TeamMaterials, m => Assert.Equal(0, m.Missing));
+        list.CraftingStarted();
+        this.link.Sent.Clear();
+        this.Tick(list, new() { [Ore] = 1, [Ingot] = 2, [Hide] = 1 });
+        Assert.All(list.TeamMaterials, m => Assert.Equal(0, m.Missing));
+        Assert.Contains("\"1\":7", this.link.Sent.Single()); // The others are told the same.
+        this.link.Sent.Clear();
+        list.CrossOff(new() { State = "stopped", Items = [new() { RecipeId = SwordRecipe, GainedNq = 1 }] });
+        this.Tick(list, new() { [Ore] = 1 });
+        Assert.Contains("made", this.link.Sent[0]); // Crossed off first, so nothing looks missing in between.
+        Assert.Contains("\"items\":{\"1\":1}", this.link.Sent[1]);
+    }
+
+    [Fact]
+    public void ALostCraftingRunCountsTheBagAsItIs()
+    {
+        using var list = this.Open();
+        this.link.Inbox.Enqueue(new(State));
+        this.Tick(list, new() { [Ore] = 7 });
+        list.CraftingStarted();
+        list.CraftingLost();
+        this.Tick(list);
+        Assert.Equal(7, list.TeamMaterials.Single(m => m.ItemId == Ore).Missing);
+        Assert.Empty(this.settings.Making);
+    }
+
+    [Fact]
+    public void AReloadWhileCraftingKeepsWhatTheServerKnew()
+    {
+        this.settings.Making = new() { [SwordRecipe] = 2 };
+        using var list = this.Open();
+        this.link.Inbox.Enqueue(new(State.Replace("\"have\":{},", "\"have\":{\"1\":7},")));
+        this.Tick(list);
+        Assert.Equal(0, list.TeamMaterials.Single(m => m.ItemId == Ore).Missing);
+    }
+
+    [Fact]
+    public void CraftsAreSentAgainWhenTheServerWasBusy()
+    {
+        using var list = this.Open();
+        this.link.Inbox.Enqueue(new(State));
+        this.Tick(list);
+        list.CraftingStarted();
+        list.CrossOff(new() { State = "completed", Items = [new() { RecipeId = SwordRecipe }] });
+        int Sent() => this.link.Sent.Count(s => s.Contains("made"));
+        Assert.Equal(1, Sent());
+        for (var i = 0; i < 4; i++) this.Tick(list);
+        Assert.Equal(2, Sent());
+        this.link.Inbox.Enqueue(new($$"""{"t":"ok","op":"{{this.settings.Unsent.Single().Id}}"}"""));
+        for (var i = 0; i < 9; i++) this.Tick(list);
+        Assert.Equal(2, Sent());
+    }
+
+    [Fact]
+    public void NothingIsSentBeforeTheServerLetsUsIn()
+    {
+        using var list = this.Open();
+        this.settings.Making = new() { [SwordRecipe] = 2 };
+        list.CrossOff(new() { State = "completed", Items = [new() { RecipeId = SwordRecipe }] });
+        this.Tick(list);
+        Assert.Empty(this.link.Sent);
+        this.link.Inbox.Enqueue(new(State));
+        this.Tick(list);
+        Assert.Contains(this.link.Sent, s => s.Contains("made"));
+    }
+
+    [Fact]
+    public void ProblemsGoAwayByThemselves()
+    {
+        using var list = this.Open();
+        this.link.Inbox.Enqueue(new(State));
+        this.link.Inbox.Enqueue(new("""{"t":"error","code":"invalid","message":"Tofu is still here."}"""));
+        this.Tick(list);
+        Assert.Equal("Tofu is still here.", list.Problem);
+        for (var i = 0; i < 3; i++) this.Tick(list);
+        Assert.Null(list.Problem);
+    }
+
+    [Fact]
+    public void AGoodbyeIsSaidOnceTheServerAnswers()
+    {
+        this.settings.Unsent.Add(new() { Id = "c", Made = new() { [SwordRecipe] = 1 } });
+        using var farewell = new Farewell(new() { List = this.settings }, this.link);
+        this.link.Inbox.Enqueue(new(null)); // Offline at first.
+        farewell.Tick();
+        Assert.Empty(this.link.Sent);
+        this.link.Inbox.Enqueue(new(State));
+        this.link.Inbox.Enqueue(new(null)); // Lost before the server answered, so nobody knows if it heard.
+        farewell.Tick();
+        Assert.False(farewell.Done);
+        this.link.Sent.Clear();
+        this.link.Inbox.Enqueue(new(State));
+        this.link.Inbox.Enqueue(new(null, 1000));
+        farewell.Tick();
+        Assert.True(farewell.Done);
+        Assert.Contains("made", this.link.Sent[0]);
+        Assert.Contains("leave", this.link.Sent[1]);
+    }
+
+    [Fact]
+    public void AGoodbyeCopesWithAListThatChangedMeanwhile()
+    {
+        using var farewell = new Farewell(new() { List = this.settings, End = true }, this.link);
+        this.link.Inbox.Enqueue(new(State));
+        this.link.Inbox.Enqueue(new("oops"));
+        this.link.Inbox.Enqueue(new("""{"t":"error","code":"invalid","message":"Only the kitty who shared the list can end it."}"""));
+        farewell.Tick();
+        Assert.Contains("close", this.link.Sent[0]);
+        Assert.Contains("leave", this.link.Sent[1]); // Not ours to end any more.
+        Assert.False(farewell.Done);
+        this.link.Inbox.Enqueue(new("""{"t":"error","code":"not_found","message":"Gone."}"""));
+        farewell.Tick();
+        Assert.True(farewell.Done);
+    }
+
     [Theory]
     [InlineData("oops")]
     [InlineData("null")]
@@ -168,6 +289,20 @@ public class SharingServerTests
         public void Reload() { this.List.Dispose(); this.List = this.Connect(); }
         public int Missing(uint item) => this.List.TeamMaterials.SingleOrDefault(m => m.ItemId == item)?.Missing ?? -1;
         public void Dispose() => this.List.Dispose();
+
+        /// <summary>The same way the plugin leaves.</summary>
+        public async Task Leave(bool end = false)
+        {
+            this.List.Dispose();
+            using var farewell = new Farewell(new() { List = this.settings, End = end }, new ShareLink(ShareServer.Socket(Server!, this.settings.Code), SharedList.Hello(this.settings, this.name), staysAway: true));
+            for (var i = 0; i < 150 && !farewell.Done; i++)
+            {
+                farewell.Tick();
+                await Task.Delay(100, TestContext.Current.CancellationToken);
+            }
+
+            Assert.True(farewell.Done);
+        }
     }
 
     private static async Task Until(Player[] players, Func<bool> done, string what)
@@ -215,10 +350,14 @@ public class SharingServerTests
         first.List.CrossOff(new() { State = "completed", Items = [new() { RecipeId = 100 }] });
         await Until(players, () => players.All(p => p.List.Entries.Single().Done), "crossed off for everybody");
 
-        players[7].List.Leave();
+        await players[7].Leave();
         await Until(others[..^1], () => others[..^1].All(p => p.List.Members.Count() == 7), "one leaves");
-        players.Single(p => p.List.Me?.Owner == true).List.End();
-        await Until(players[..7], () => players[..7].All(p => p.List.Ended != null), "the owner ends it");
+        await Task.Delay(4000, TestContext.Current.CancellationToken);
+        await Until(others[..^1], () => others[..^1].All(p => p.List.Members.Count() == 7), "and stays gone");
+        var owner = players.Single(p => p.List.Me?.Owner == true);
+        await owner.Leave(end: true);
+        var rest = players[..7].Where(p => p != owner).ToArray();
+        await Until(rest, () => rest.All(p => p.List.Ended != null), "the owner ends it");
         foreach (var p in players) p.Dispose();
 
         using var late = new Player(code, "Late");

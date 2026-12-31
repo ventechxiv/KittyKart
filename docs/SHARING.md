@@ -18,7 +18,9 @@ It should print `https://kittykart-relay.lootkitty.workers.dev`. If it prints so
 `ShareServer.Address` in `KittyKart/Core/ShareLink.cs`. Opening the address in a browser should show
 `{"service":"kittykart-relay","protocol":1}`. Deploy again after changing `relay/`. Lists survive that.
 
-The free plan has a daily limit, shared with LootKitty. If it's ever reached, sharing stops until midnight UTC.
+The free plan has a daily limit, shared with LootKitty. If it's ever reached, sharing stops until midnight UTC. So that
+nobody can use it up alone, each internet address can make 10 lists and connect 60 times a minute (`wrangler.toml`).
+Cloudflare counts this in each of its locations separately, so it slows down abuse rather than ruling it out.
 
 ## Testing without deploying
 
@@ -44,11 +46,14 @@ leaves, or after 30 days without use.
 | `hello {v, key, name}` | First message, also after reconnecting |
 | `add {entries: [{r, q}]}` | Make more of recipe `r` |
 | `set {r, q}`, `drop {r}`, `clear` | Change an amount, remove one, remove finished ones |
-| `made {op, items: [{r, n}]}` | Crafted these. Sent again until answered with `ok {op}`, but only counted once |
-| `have {items: {id: count}}` | Everything this player has, replacing what was sent before |
+| `made {op, items: [{r, n}]}` | Crafted these. Sent again every 10 seconds until answered with `ok {op}`, but only counted once |
+| `have {items: {id: count}}` | Everything this player has, replacing what was sent before. While crafting, what they started with |
 | `claim {items, on}` | "I'll get this". First come, first served, unless the other player is away |
 | `forget {id}` | Remove a player who's away |
 | `leave`, `close` | Leave, or end the list (owner only) |
+
+Leaving uses a connection of its own (`Core/Farewell.cs`) that keeps trying, even after a restart, until the server has
+heard it.
 
 The server sends `state` after `hello`, then `entries`, `member` and `gone` whenever something changes, and
 `error {code, message}`. Texts `ping` and `pong` keep the connection alive without waking the server.

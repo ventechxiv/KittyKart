@@ -54,6 +54,7 @@ public sealed class Shopper(IGatherBuddy gatherBuddy, ITraveller traveller, Func
     private DateTime nextPlan;
     private DateTime? quietSince;
     private DateTime? baitGoneSince;
+    private DateTime? tripEnded;
 
     public Stage Stage { get; private set; }
     public string Message { get; private set; } = "";
@@ -363,7 +364,12 @@ public sealed class Shopper(IGatherBuddy gatherBuddy, ITraveller traveller, Func
             }
 
             if (this.Status.Active) this.quietSince = null;
-            else if (now - (this.quietSince ??= now) > LostAfter) this.Finish("Lost track of GatherBuddy Reborn. Check your bag before starting again.", failed: true);
+            else if (now - (this.quietSince ??= now) > LostAfter)
+            {
+                if (kind == RunKind.Crafting) current().CraftingLost();
+                this.Finish("Lost track of GatherBuddy Reborn. Check your bag before starting again.", failed: true);
+            }
+
             return;
         }
 
@@ -376,6 +382,9 @@ public sealed class Shopper(IGatherBuddy gatherBuddy, ITraveller traveller, Func
                     : $"The {(this.Stage == Stage.Fishing ? "fishing" : "gathering")} trip stopped early. Check your chat for a message from GatherBuddy Reborn. {result.Reason}").Trim(), failed: true);
                 return;
             }
+
+            // With an old count, things that were just bought look missing, and the kitty would go and hunt them.
+            if (!current().CountedSince(this.tripEnded ??= now)) return;
 
             // Anything still missing after a finished trip must not be tried again and again.
             var aisle = this.Stage switch { Stage.Buying => Aisle.Buy, Stage.Fishing => Aisle.Fish, _ => Aisle.Gather };
@@ -404,7 +413,7 @@ public sealed class Shopper(IGatherBuddy gatherBuddy, ITraveller traveller, Func
 
     private void Enter(Stage stage, string message)
     {
-        (this.Stage, this.Message, this.Failed, this.Status, this.quietSince, this.baitGoneSince) = (stage, message, false, null, null, null);
+        (this.Stage, this.Message, this.Failed, this.Status, this.quietSince, this.baitGoneSince, this.tripEnded) = (stage, message, false, null, null, null, null);
         save();
     }
 

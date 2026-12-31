@@ -52,10 +52,17 @@ public sealed record Gain(string Name, int Amount, DateTime At);
 public sealed class SharedList : IShoppingList, IDisposable
 {
     public const int LongestName = 24;
+
+    /// <summary>The server's limit on things to make.</summary>
+    public const int MostEntries = 100;
     private const int MostItems = 1000;
     private static readonly TimeSpan CountEvery = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan SettleTime = TimeSpan.FromSeconds(8);
-    private static readonly HashSet<string> Final = ["not_found", "closed", "full", "version", "not_member"];
+    private static readonly TimeSpan ResendEvery = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan ProblemFor = TimeSpan.FromSeconds(10);
+
+    /// <summary>Errors after which this list can't be used any more.</summary>
+    internal static readonly HashSet<string> Final = ["not_found", "closed", "full", "version", "not_member"];
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, NumberHandling = JsonNumberHandling.Strict };
 
     private readonly SharedListSettings settings;
@@ -70,7 +77,11 @@ public sealed class SharedList : IShoppingList, IDisposable
     private HashSet<uint> everything = [];
     private List<Need>? worked;
     private Dictionary<uint, int>? reported;
+    private Dictionary<uint, int>? held;
     private DateTime nextCount;
+    private DateTime lastCount;
+    private DateTime nextResend;
+    private DateTime problemSince;
     private DateTime newsAfter;
     private DateTime now;
     private int me;
@@ -93,7 +104,7 @@ public sealed class SharedList : IShoppingList, IDisposable
     /// <summary>Set when this list can't be used any more, and why.</summary>
     public string? Ended { get; private set; }
 
-    /// <summary>The last thing the server wouldn't do.</summary>
+    /// <summary>The last thing the server wouldn't do. Goes away by itself.</summary>
     public string? Problem { get; private set; }
 
     public IReadOnlyList<CartEntry> Entries => this.entries;
@@ -127,13 +138,35 @@ public sealed class SharedList : IShoppingList, IDisposable
     public void Claim(IEnumerable<uint> items, bool on) => this.Send(new { t = "claim", items, on });
     /// <summary>Takes somebody who's away off the list, with everything they had.</summary>
     public void Forget(int member) => this.Send(new { t = "forget", id = member });
-    public void Leave() => this.Send(new { t = "leave" });
-    public void End() => this.Send(new { t = "close" });
 
+    public bool CountedSince(DateTime when)
+    {
+        if (this.lastCount >= when) return true;
+        this.nextCount = default;
+        return false;
+    }
+
+    /// <summary>
+    /// Until the crafting ends, the others keep seeing what you had when it began. What's used up along the way is
+    /// already in something for the list, and mustn't be collected all over again.
+    /// </summary>
     public void CraftingStarted()
     {
+        this.held = this.Me is { } self ? new(self.Have) : [];
+        this.nextCount = default;
         this.settings.Making = this.entries.Where(e => !e.Done).ToDictionary(e => e.RecipeId, e => e.Remaining);
         this.save();
+    }
+
+    public void CraftingLost()
+    {
+        this.CraftingEnded();
+        this.save();
+    }
+
+    private void CraftingEnded()
+    {
+        (this.settings.Making, this.held, this.nextCount) = ([], null, default);
     }
 
     public void CrossOff(RunReply result)
@@ -146,12 +179,12 @@ public sealed class SharedList : IShoppingList, IDisposable
             if (count > 0) made[item.RecipeId] = Math.Min(count, CartEntry.Most);
         }
 
-        this.settings.Making = [];
+        this.CraftingEnded();
         if (made.Count > 0)
         {
             var craft = new FinishedCraft { Id = Guid.NewGuid().ToString("N"), Made = made };
             this.settings.Unsent.Add(craft);
-            this.Send(craft);
+            this.SendCrafts();
         }
 
         this.save();
@@ -164,9 +197,12 @@ public sealed class SharedList : IShoppingList, IDisposable
     {
         this.now = time;
         while (this.Ended == null && this.link.TryReceive(out var next)) this.Handle(next);
+        if (this.Problem != null && time - this.problemSince >= ProblemFor) this.Problem = null;
+        if (this.settings.Unsent.Count > 0 && time >= this.nextResend) this.SendCrafts();
         if (!this.Loaded || this.Me is not { } self || inBag == null || time < this.nextCount) return;
-        this.nextCount = time + CountEvery;
-        var have = this.everything.Select(id => (id, Count: inBag(id))).Where(i => i.Count > 0).Take(MostItems).ToDictionary(i => i.id, i => i.Count);
+        (this.nextCount, this.lastCount) = (time + CountEvery, time);
+        var have = this.everything.Select(id => (id, Count: Math.Max(inBag(id), this.held?.GetValueOrDefault(id) ?? 0))).Where(i => i.Count > 0).Take(MostItems).ToDictionary(i => i.id, i => i.Count);
+        if (this.held != null) this.held = have;
         if (!Same(self.Have, have))
         {
             this.NoteGains(self, have);
@@ -209,7 +245,9 @@ public sealed class SharedList : IShoppingList, IDisposable
                 this.members.Clear();
                 foreach (var m in message.Members ?? []) this.members[m.Id] = m;
                 this.SetEntries(message.Entries);
-                foreach (var craft in this.settings.Unsent) this.Send(craft);
+                // After a reload in the middle of crafting, the server still knows what we had.
+                if (this.settings.Making.Count > 0 && this.Me is { } self) this.held ??= new(self.Have);
+                this.SendCrafts();
                 break;
             case "entries":
                 this.SetEntries(message.Entries);
@@ -231,7 +269,7 @@ public sealed class SharedList : IShoppingList, IDisposable
                 (this.Ended, this.Connected) = (message.Text ?? "This shared list can't be used any more.", false);
                 break;
             case "error":
-                this.Problem = message.Text;
+                (this.Problem, this.problemSince) = (message.Text, this.now);
                 // Whatever was turned down has to be counted again.
                 this.reported = null;
                 break;
@@ -261,7 +299,15 @@ public sealed class SharedList : IShoppingList, IDisposable
 
     private static bool Same(Dictionary<uint, int> a, Dictionary<uint, int> b) => a.Count == b.Count && a.All(i => b.TryGetValue(i.Key, out var n) && n == i.Value);
 
-    private void Send(FinishedCraft craft) => this.Send(new { t = "made", op = craft.Id, items = craft.Made.Select(m => new { r = m.Key, n = m.Value }) });
+    /// <summary>Sent again every now and then until the server confirms them. It counts each one only once.</summary>
+    private void SendCrafts()
+    {
+        this.nextResend = this.now + ResendEvery;
+        if (!this.Connected) return; // The server only listens after it has let us in.
+        foreach (var craft in this.settings.Unsent) this.link.Send(Made(craft));
+    }
+
+    internal static string Made(FinishedCraft craft) => JsonSerializer.Serialize(new { t = "made", op = craft.Id, items = craft.Made.Select(m => new { r = m.Key, n = m.Value }) }, Json);
 
     private void Send(object message) => this.link.Send(JsonSerializer.Serialize(message, Json));
 

@@ -32,6 +32,13 @@ The plugin loads and its window opens in game without errors. None of the checks
 20. Rename and delete. Deleting the last one leaves an empty "My list".
 21. Leave a shared list with "Save what's left and leave": the copy is in the drop-down.
 
+### Shared list fixes (0.3.1.0)
+
+22. Tick something that's both sold and dropped by monsters, such as Animal Hide, and press "Get what I ticked!": the kitty
+    buys it and stays put.
+23. While one player crafts for everyone, the other one's list keeps saying "Collected".
+24. Turn off the internet, leave a shared list, and turn it back on: you disappear from the other player's list.
+
 ## Self-audit, 2026-12-22
 
 - GatherBuddy Reborn skips recipes with missing ingredients, so crafting is only started once nothing is missing.

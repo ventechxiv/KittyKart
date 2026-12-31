@@ -250,8 +250,29 @@ public class ShopperTests
         public RunReply? CrossedOff;
         public IReadOnlyList<PlanMaterial> TeamMaterials => this.Materials;
         public bool IsMine(uint itemId) => this.Mine.Contains(itemId);
+        public bool Counted = true;
+        public bool CountedSince(DateTime when) => this.Counted;
         public void CraftingStarted() { }
+        public void CraftingLost() { }
         public void CrossOff(RunReply result) => this.CrossedOff = result;
+    }
+
+    [Fact]
+    public void NothingIsHuntedBeforeTheBagIsCountedAgain()
+    {
+        Shopper kitty = new(this.gb, this.feet, _ => new(true, 5, [Beast], []), _ => 0, () => this.current!, () => new(false, true, false), () => { });
+        var hide = Need(Hide, vendor: true);
+        var team = new Team { Materials = [hide], Mine = [Hide], Counted = false };
+        this.current = team;
+        void Wait() => kitty.Tick(this.now = this.now.AddSeconds(4), true);
+        kitty.Begin();
+        this.gb.NextResult = new() { Ok = true, State = "completed" };
+        Wait();
+        Assert.Equal(Stage.Buying, kitty.Stage);
+        (hide.Missing, team.Counted) = (0, true);
+        Wait();
+        Assert.Equal(Stage.Idle, kitty.Stage);
+        Assert.Empty(this.feet.Hunts);
     }
 
     [Fact]

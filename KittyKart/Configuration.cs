@@ -29,6 +29,9 @@ public class Configuration : IPluginConfiguration
     /// <summary>The shared list you're on, or null.</summary>
     public SharedListSettings? Shared { get; set; }
 
+    /// <summary>Shared lists the server doesn't know you've left yet.</summary>
+    public List<Goodbye> Goodbyes { get; set; } = [];
+
     /// <summary>What friends on a shared list see you as. Asked for before sharing.</summary>
     public string Nickname { get; set; } = "";
     public string LastSeenChangelog { get; set; } = "";

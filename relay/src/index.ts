@@ -4,6 +4,8 @@ import { Conn, PROTOCOL, SharedListRoom, Store } from "./list";
 
 export interface Env {
   LISTS: DurableObjectNamespace<SharedList>;
+  NEW_LISTS: RateLimit;
+  JOINS: RateLimit;
 }
 
 const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -19,7 +21,10 @@ function newCode(): string {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const path = new URL(request.url).pathname;
+    // Keeps one connection from using up the free plan for everybody. The address isn't kept.
+    const from = request.headers.get("CF-Connecting-IP") ?? "unknown";
     if (path === "/v1/lists" && request.method === "POST") {
+      if (!(await env.NEW_LISTS.limit({ key: from })).success) return json({ error: "Too many new lists. Wait a minute." }, 429);
       for (let attempt = 0; attempt < 5; attempt++) {
         const code = newCode();
         if (await env.LISTS.get(env.LISTS.idFromName(code)).create()) return json({ code }, 201);
@@ -30,6 +35,7 @@ export default {
     const socket = path.match(/^\/v1\/lists\/([A-Z2-9]{8})\/ws$/);
     if (socket) {
       if (request.headers.get("Upgrade") !== "websocket") return json({ error: "WebSocket needed" }, 426);
+      if (!(await env.JOINS.limit({ key: from })).success) return json({ error: "Too many connections. Wait a minute." }, 429);
       return env.LISTS.get(env.LISTS.idFromName(socket[1])).fetch(request);
     }
 
@@ -99,23 +105,31 @@ export class SharedList extends DurableObject<Env> {
 }
 
 class SqlStore implements Store {
+  private ready: boolean;
+
   constructor(private readonly sql: SqlStorage) {
-    sql.exec("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID");
+    // Mistyped codes end up here too, and shouldn't leave anything behind. So the table is only made for real lists.
+    this.ready = sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'kv'").toArray().length > 0;
   }
   get<T>(key: string): T | null {
+    if (!this.ready) return null;
     const row = this.sql.exec<{ v: string }>("SELECT v FROM kv WHERE k = ?", key).toArray()[0];
     return row ? (JSON.parse(row.v) as T) : null;
   }
   put(key: string, value: unknown): void {
+    if (!this.ready) this.sql.exec("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID");
+    this.ready = true;
     this.sql.exec("INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", key, JSON.stringify(value));
   }
   delete(key: string): void {
-    this.sql.exec("DELETE FROM kv WHERE k = ?", key);
+    if (this.ready) this.sql.exec("DELETE FROM kv WHERE k = ?", key);
   }
   list<T>(prefix: string): T[] {
+    if (!this.ready) return [];
     return this.sql.exec<{ v: string }>("SELECT v FROM kv WHERE substr(k, 1, ?) = ?", prefix.length, prefix).toArray().map((r) => JSON.parse(r.v) as T);
   }
   clear(): void {
-    this.sql.exec("DELETE FROM kv");
+    this.sql.exec("DROP TABLE IF EXISTS kv");
+    this.ready = false;
   }
 }

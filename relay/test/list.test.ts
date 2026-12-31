@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { cleanName, Conn, DELETE_AFTER_MS, MAX_MEMBERS, RATE_MAX, SharedListRoom, Store } from "../src/list";
+import { cleanName, Conn, DELETE_AFTER_MS, MAX_ENTRIES, MAX_MEMBERS, RATE_MAX, SharedListRoom, Store } from "../src/list";
 
 class MemoryStore implements Store {
   data = new Map<string, string>();
@@ -137,6 +137,23 @@ describe("shared list", () => {
     expect([first.open, second.open]).toEqual([false, true]);
     room.onClose(first);
     expect(second.got.filter((m) => m.t === "member" && !m.member.online)).toEqual([]);
+  });
+
+  it("lets messages right behind the hello wait for it", async () => {
+    await say(await join("Miso"), { t: "add", entries: [{ r: 100, q: 5 }] });
+    const back = new Socket();
+    sockets.push(back);
+    const hello = say(back, { t: "hello", v: 1, key: key("Miso"), name: "Miso" });
+    await say(back, { t: "made", op: "a", items: [{ r: 100, n: 2 }] });
+    await hello;
+    expect(back.open).toBe(true);
+    expect(back.got.map((m) => m.t)).toEqual(["state", "entries", "ok"]);
+  });
+
+  it("says so when a list is too long", async () => {
+    const miso = await join("Miso");
+    await say(miso, { t: "add", entries: Array.from({ length: MAX_ENTRIES + 1 }, (_, i) => ({ r: i + 1, q: 1 })) });
+    expect(miso.last("error").message).toContain(`${MAX_ENTRIES} things`);
   });
 
   it("turns away bad messages without breaking the list", async () => {

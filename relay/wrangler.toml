@@ -11,3 +11,14 @@ class_name = "SharedList"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["SharedList"]
+
+# For each player's connection, per minute. Far more than anybody needs, even a whole household.
+[[ratelimits]]
+name = "NEW_LISTS"
+namespace_id = "7401"
+simple = { limit = 10, period = 60 }
+
+[[ratelimits]]
+name = "JOINS"
+namespace_id = "7402"
+simple = { limit = 60, period = 60 }

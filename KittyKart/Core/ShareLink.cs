@@ -62,15 +62,20 @@ public sealed class ShareLink : IShareLink
 
     private readonly Uri address;
     private readonly string hello;
+    private readonly bool staysAway;
     private readonly CancellationTokenSource stop = new();
     private readonly ConcurrentQueue<LinkEvent> inbox = new();
     private volatile Channel<string>? outbox;
 
-    public ShareLink(Uri address, string hello)
+    /// <param name="staysAway">Don't come back once the server has said goodbye.</param>
+    public ShareLink(Uri address, string hello, bool staysAway = false)
     {
-        (this.address, this.hello) = (address, hello);
+        (this.address, this.hello, this.staysAway) = (address, hello, staysAway);
         _ = Task.Run(this.Run);
     }
+
+    /// <summary>The codes the server uses after a player leaves, and when it turns somebody away.</summary>
+    public static bool SaidGoodbye(int? closeCode) => closeCode is 1000 or 4001;
 
     public bool TryReceive(out LinkEvent next) => this.inbox.TryDequeue(out next!);
 
@@ -124,6 +129,7 @@ public sealed class ShareLink : IShareLink
             }
 
             this.inbox.Enqueue(new LinkEvent(null, (int?)socket.CloseStatus));
+            if (this.staysAway && SaidGoodbye((int?)socket.CloseStatus)) return;
             failures = heard ? 0 : failures + 1;
             var wait = RetrySeconds[Math.Min(failures, RetrySeconds.Length - 1)];
             try

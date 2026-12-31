@@ -57,6 +57,7 @@ export class SharedListRoom {
   private entries: Entry[];
   private readonly members = new Map<number, Member>();
   private readonly rate = new WeakMap<Conn, number[]>();
+  private readonly greeting = new WeakMap<Conn, Promise<void>>();
 
   constructor(private readonly store: Store, private readonly env: Env) {
     this.meta = store.get<Meta>("meta");
@@ -88,6 +89,9 @@ export class SharedListRoom {
   }
 
   async onMessage(conn: Conn, text: string): Promise<void> {
+    // Checking a key takes a moment, and whatever is right behind it has to wait.
+    const greeting = this.greeting.get(conn);
+    if (greeting) await greeting;
     if (!this.meta) return this.reject(conn, "not_found", "That list doesn't exist any more.");
     if (text.length > MAX_FRAME) return this.error(conn, "invalid", "Message too large");
     if (!this.allowed(conn)) return this.error(conn, "busy", "Too many changes at once. Give it a moment.");
@@ -99,7 +103,12 @@ export class SharedListRoom {
       return this.error(conn, "invalid", "Not a message");
     }
 
-    if (msg.t === "hello") return this.hello(conn, msg);
+    if (msg.t === "hello") {
+      const hello = this.hello(conn, msg);
+      this.greeting.set(conn, hello);
+      return hello;
+    }
+
     const me = conn.member === null ? undefined : this.members.get(conn.member);
     if (!me) return this.reject(conn, "not_member", "Say hello first");
     this.touch();
@@ -167,7 +176,8 @@ export class SharedListRoom {
   }
 
   private add(conn: Conn, msg: Message): void {
-    if (!Array.isArray(msg.entries) || msg.entries.length > MAX_ENTRIES) return this.error(conn, "invalid", "Bad entries");
+    if (!Array.isArray(msg.entries)) return this.error(conn, "invalid", "Bad entries");
+    if (msg.entries.length > MAX_ENTRIES) return this.error(conn, "invalid", `A shared list holds up to ${MAX_ENTRIES} things.`);
     const next = this.entries.map((e) => ({ ...e }));
     for (const e of msg.entries as Message[]) {
       if (!e || !isId(e.r) || !isInt(e.q, 1, MAX_QUANTITY)) return this.error(conn, "invalid", "Bad entries");

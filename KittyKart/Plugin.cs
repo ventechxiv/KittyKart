@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Dalamud.Game.Command;
@@ -38,6 +40,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly OwnList ownList;
     private readonly CancellationTokenSource closing = new();
     private readonly Dictionary<uint, PlanMaterial> described = [];
+    private readonly List<Farewell> farewells = [];
     private readonly WindowSystem windows = new("KittyKart");
     private readonly CartWindow cart;
     private readonly WhatsNewWindow whatsNew;
@@ -76,7 +79,13 @@ public sealed class Plugin : IDalamudPlugin
         this.Hunter = new Hunter(this.Navigation, this.OriginOf);
         this.Shopper = new Shopper(this.GatherBuddy, this.Hunter, this.OriginOf, InBag, () => this.List,
             () => new CraftOptions(this.Config.UseHqIngredients, this.Config.Repair, this.Config.ExtractMateria, this.Config.CatchFish && this.CantFish == null), this.SaveProgress);
-        if (this.Config.Shared != null) this.OpenShared(this.Config.Shared);
+        if (this.Config.Shared != null)
+        {
+            if (this.Config.CraftingRun.Length == 0) this.Config.Shared.Making = []; // Nothing is being crafted any more.
+            this.OpenShared(this.Config.Shared);
+        }
+
+        foreach (var goodbye in this.Config.Goodbyes) this.SayGoodbye(goodbye);
         this.Shopper.PickUpCrafting(this.Config.CraftingRun);
 
         this.cart = new CartWindow(this);
@@ -100,6 +109,7 @@ public sealed class Plugin : IDalamudPlugin
         Framework.Update -= this.OnUpdate;
         this.Hunter.Stop();
         this.Shared?.Dispose();
+        foreach (var farewell in this.farewells) farewell.Dispose();
         this.closing.Cancel();
         PluginInterface.UiBuilder.Draw -= this.windows.Draw;
         PluginInterface.UiBuilder.OpenMainUi -= this.cart.Toggle;
@@ -136,12 +146,19 @@ public sealed class Plugin : IDalamudPlugin
     public void Share()
     {
         if (this.StartingToShare || this.Shared != null || this.Shopper.Stage != Stage.Idle) return;
+        if (this.Config.Entries.Count(e => !e.Done) is > SharedList.MostEntries and var count)
+        {
+            this.SharingProblem = $"A shared list holds up to {SharedList.MostEntries} things, and yours has {count}. Move some to another list first.";
+            return;
+        }
+
         (this.StartingToShare, this.SharingProblem) = (true, null);
         _ = Start();
 
         async Task Start()
         {
             string? code = null;
+            var problem = "I couldn't reach the sharing server. Try again in a bit.";
             try
             {
                 code = await ShareServer.CreateAsync(ShareServer.Address, this.closing.Token).ConfigureAwait(false);
@@ -149,6 +166,7 @@ public sealed class Plugin : IDalamudPlugin
             catch (Exception e)
             {
                 if (this.closing.IsCancellationRequested) return;
+                if (e is HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests }) problem = "That's a lot of new shared lists! Wait a minute, then try again.";
                 Log.Warning(e, "Couldn't make a shared list");
             }
 
@@ -157,7 +175,7 @@ public sealed class Plugin : IDalamudPlugin
                 this.StartingToShare = false;
                 if (code == null)
                 {
-                    this.SharingProblem = "I couldn't reach the sharing server. Try again in a bit.";
+                    this.SharingProblem = problem;
                     return;
                 }
 
@@ -188,9 +206,25 @@ public sealed class Plugin : IDalamudPlugin
     {
         if (this.Shared == null || this.Shopper.Stage != Stage.Idle) return;
         if (keepCopy) this.KeepShared();
-        if (forEveryone) this.Shared.End();
-        else this.Shared.Leave();
+        var goodbye = new Goodbye { List = this.Config.Shared!, End = forEveryone };
+        this.Config.Goodbyes.Add(goodbye);
         this.CloseShared(null);
+        this.SayGoodbye(goodbye);
+    }
+
+    private void SayGoodbye(Goodbye goodbye) => this.farewells.Add(new Farewell(goodbye,
+        new ShareLink(ShareServer.Socket(ShareServer.Address, goodbye.List.Code), SharedList.Hello(goodbye.List, this.Config.Nickname), staysAway: true)));
+
+    private void KeepUpWithGoodbyes()
+    {
+        foreach (var farewell in this.farewells) farewell.Tick();
+        foreach (var done in this.farewells.Where(f => f.Done).ToList())
+        {
+            done.Dispose();
+            this.farewells.Remove(done);
+            this.Config.Goodbyes.Remove(done.Goodbye);
+            this.Config.Save();
+        }
     }
 
     /// <summary>Saves what's left of the shared list with your own lists.</summary>
@@ -280,6 +314,7 @@ public sealed class Plugin : IDalamudPlugin
         var now = DateTime.UtcNow;
         this.Hunter.Tick(now);
         this.KeepUpWithShared(now);
+        this.KeepUpWithGoodbyes();
         // Without the sources every drop would look like something the player has to fetch.
         if (this.SourcesReady && ClientState.IsLoggedIn) this.Shopper.Tick(now, this.cart.IsOpen);
     }
