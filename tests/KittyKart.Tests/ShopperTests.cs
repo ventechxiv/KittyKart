@@ -18,7 +18,11 @@ public class ShopperTests
         public PlanReply Plan(string request) => new() { Ok = true, Materials = this.Materials };
         public RunReply Start(RunKind kind, string request) { this.Started.Add(kind); this.LastRequest = request; return this.StartReply; }
         public RunReply Result(RunKind kind, string runId) => this.NextResult ?? new RunReply { Error = "still going" };
-        public RunStatus Status(RunKind kind) => new() { Ok = true, Active = this.Active, Items = this.Left };
+        public string? State;
+        public bool? Gathering;
+        public RunStatus Status(RunKind kind) => kind == RunKind.Gathering && this.State != null
+            ? GatherBuddyMessages.Read<RunStatus>($$"""{"active":false,"autoGatherEnabled":{{(this.Gathering is { } on ? on.ToString().ToLowerInvariant() : "null")}}}""")
+            : new() { Ok = true, Active = this.Active, Items = this.Left, State = this.State };
         public void Stop(RunKind kind) => this.Stopped.Add(kind);
     }
 
@@ -26,10 +30,11 @@ public class ShopperTests
     {
         public List<uint> Hunts = [];
         public void GoHunting(uint itemId) => this.Hunts.Add(itemId);
-        public void Stop() { }
+        public int Stops;
+        public void Stop() => this.Stops++;
     }
 
-    private const uint Ore = 1, Vinegar = 2, Hide = 3, Tomestone = 4, Hide2 = 5, Fish = 6, Worm = 7;
+    private const uint Ore = 1, Vinegar = 2, Hide = 3, Tomestone = 4, Hide2 = 5, Fish = 6, Worm = 7, Spearfish = 8;
     private static readonly Monster Beast = new(9, "Beast", [new(1, 1, "Zone", default, default, 1)]);
 
     private readonly FakeGatherBuddy gb = new();
@@ -37,7 +42,8 @@ public class ShopperTests
     private readonly List<CartEntry> list = [new() { RecipeId = 100, ItemId = 50, Quantity = 2 }];
     private readonly Shopper shopper;
     private readonly Dictionary<uint, int> bag = [];
-    private bool catchFish = true;
+    private bool catchFish = true, useHq;
+    private string? busy;
     private IShoppingList? current;
     private DateTime now = new(2026, 12, 22);
 
@@ -45,9 +51,10 @@ public class ShopperTests
     {
         Vinegar or Worm => new(true, 5, [], []),
         Fish => ItemOrigin.Unknown with { Fish = new(false, false, [new(Worm, "Worm")]) },
+        Spearfish => ItemOrigin.Unknown with { Fish = new(true, false, []) },
         Hide or Hide2 => new(false, 0, [Beast], []),
         _ => ItemOrigin.Unknown,
-    }, id => this.bag.GetValueOrDefault(id), () => this.current ?? new OwnList(this.list), () => new(false, true, false, this.catchFish), () => { });
+    }, id => this.bag.GetValueOrDefault(id), id => this.bag.GetValueOrDefault(id), () => this.current ?? new OwnList(this.list), () => new(this.useHq, this.catchFish), () => { }, () => this.busy);
 
     private static PlanMaterial Need(uint id, bool gathers = false, bool vendor = false, string source = "Other") => new() { ItemId = id, Name = $"#{id}", Required = 3, Missing = 3, VulcanGathers = gathers, VendorBuyable = vendor, Source = source };
 
@@ -118,6 +125,19 @@ public class ShopperTests
     }
 
     [Fact]
+    public void OneThingTheVendorTripSkippedDoesNotHoldUpTheRest()
+    {
+        this.gb.Materials = [Need(Vinegar, vendor: true), Need(Ore, vendor: true)];
+        this.shopper.Begin();
+        this.gb.Materials[1].Missing = 0;
+        this.gb.NextResult = new() { Ok = true, State = "stopped", Reason = "Vendor list '[IPC] KittyKart' completed with 1 skipped entry." };
+        this.Wait();
+        Assert.Equal((Stage.WaitingForYou, false), (this.shopper.Stage, this.shopper.Failed));
+        Assert.Equal(Aisle.FetchYourself, this.shopper.Shelf.Single(s => s.Material.ItemId == Vinegar).Aisle);
+        Assert.Single(this.gb.Started);
+    }
+
+    [Fact]
     public void SkippingAHuntMovesOnButStillNeedsTheItem()
     {
         this.gb.Materials = [Need(Hide), Need(Hide2)];
@@ -154,6 +174,66 @@ public class ShopperTests
         Assert.Equal(Stage.Crafting, this.shopper.Stage);
         this.Wait(16);
         Assert.Equal((Stage.Idle, true), (this.shopper.Stage, this.shopper.Failed));
+    }
+
+    [Fact]
+    public void WhatWasMadeBeforeARunDisappearedIsCrossedOff()
+    {
+        this.gb.Materials = [Need(Ore, gathers: true)];
+        this.shopper.Begin();
+        this.bag[50] = 1;
+        this.Wait();
+        this.gb.Active = false;
+        this.bag[50] = 9; // Not from crafting.
+        this.Wait();
+        this.Wait(16);
+        Assert.Equal((Stage.Idle, true), (this.shopper.Stage, this.shopper.Failed));
+        Assert.Equal(1, this.list[0].Made);
+    }
+
+    [Fact]
+    public void NothingStartsInTheMiddleOfADutyOrAFight()
+    {
+        this.gb.Materials = [Need(Tomestone)];
+        this.shopper.Begin();
+        this.busy = "in a duty";
+        this.gb.Materials[0].Missing = 0;
+        this.Wait();
+        Assert.Equal(Stage.WaitingForYou, this.shopper.Stage);
+        Assert.Contains("in a duty", this.shopper.Message);
+        Assert.Empty(this.gb.Started);
+        this.busy = null;
+        this.Wait();
+        Assert.Equal(Stage.Crafting, this.shopper.Stage);
+    }
+
+    [Theory]
+    [InlineData(true, Stage.Crafting)]
+    [InlineData(null, Stage.Crafting)]
+    [InlineData(false, Stage.Idle)]
+    public void GivesUpWhenGatherBuddyWontGather(bool? gathering, Stage expected)
+    {
+        this.gb.Materials = [Need(Ore, gathers: true)];
+        (this.gb.State, this.gb.Gathering) = ("WaitingForGather", gathering);
+        this.shopper.Begin();
+        this.Wait();
+        this.Wait(10);
+        Assert.Equal(Stage.Crafting, this.shopper.Stage);
+        this.Wait(10);
+        Assert.Equal(expected, this.shopper.Stage);
+        Assert.Equal(expected == Stage.Idle ? [RunKind.Crafting] : [], this.gb.Stopped);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void MentionsTheHqSettingWhenItMayBeTheReason(bool on)
+    {
+        this.useHq = on;
+        this.gb.Materials = [Need(Ore, gathers: true)];
+        this.shopper.CraftForEveryone();
+        Assert.Equal((Stage.Idle, true), (this.shopper.Stage, this.shopper.Failed));
+        Assert.Equal(on, this.shopper.Message.Contains("Use HQ ingredients"));
     }
 
     [Fact]
@@ -214,6 +294,20 @@ public class ShopperTests
     }
 
     [Fact]
+    public void StopsFishingWhenOneOfTwoBaitsRunsOut()
+    {
+        this.bag[Worm] = 20;
+        this.gb.Materials = [Need(Fish, gathers: true, source: "Fish"), Need(Spearfish, gathers: true, source: "Fish")];
+        this.gb.Left = [new() { ItemId = Fish, Remaining = 1 }, new() { ItemId = Spearfish, Remaining = 3 }];
+        this.shopper.Begin();
+        this.Wait();
+        this.bag[Worm] = 0;
+        this.Wait();
+        this.Wait(70);
+        Assert.Equal((Stage.Idle, true), (this.shopper.Stage, this.shopper.Failed));
+    }
+
+    [Fact]
     public void AFailedFishingTripStopsInsteadOfRetrying()
     {
         this.bag[Worm] = 20;
@@ -235,6 +329,30 @@ public class ShopperTests
     }
 
     [Fact]
+    public void GoesForBaitOnceFishingIsTurnedOnWhileWaiting()
+    {
+        this.catchFish = false;
+        this.gb.Materials = [Need(Fish, gathers: true, source: "Fish")];
+        this.shopper.Begin();
+        this.catchFish = true;
+        this.Wait();
+        Assert.Equal(Stage.Buying, this.shopper.Stage);
+    }
+
+    [Fact]
+    public void GoesForBaitWhenAFishIsAddedWhileWaiting()
+    {
+        this.gb.Materials = [Need(Tomestone)];
+        this.shopper.Begin();
+        this.gb.Materials = [Need(Tomestone), Need(Fish, gathers: true, source: "Fish")];
+        this.Wait();
+        Assert.Equal(Stage.WaitingForYou, this.shopper.Stage);
+        this.gb.Materials[0].Missing = 0;
+        this.Wait();
+        Assert.Equal(Stage.Buying, this.shopper.Stage);
+    }
+
+    [Fact]
     public void WithoutGatherBuddyNothingStarts()
     {
         this.gb.Available = false;
@@ -247,20 +365,19 @@ public class ShopperTests
         public IReadOnlyList<CartEntry> Entries { get; } = [new() { RecipeId = 100, Quantity = 1 }];
         public List<PlanMaterial> Materials = [];
         public HashSet<uint> Mine = [];
-        public RunReply? CrossedOff;
+        public IReadOnlyDictionary<uint, int>? CrossedOff;
         public IReadOnlyList<PlanMaterial> TeamMaterials => this.Materials;
         public bool IsMine(uint itemId) => this.Mine.Contains(itemId);
         public bool Counted = true;
         public bool CountedSince(DateTime when) => this.Counted;
         public void CraftingStarted() { }
-        public void CraftingLost() { }
-        public void CrossOff(RunReply result) => this.CrossedOff = result;
+        public void CrossOff(IReadOnlyDictionary<uint, int> made) => this.CrossedOff = made;
     }
 
     [Fact]
     public void NothingIsHuntedBeforeTheBagIsCountedAgain()
     {
-        Shopper kitty = new(this.gb, this.feet, _ => new(true, 5, [Beast], []), _ => 0, () => this.current!, () => new(false, true, false), () => { });
+        Shopper kitty = new(this.gb, this.feet, _ => new(true, 5, [Beast], []), _ => 0, _ => 0, () => this.current!, () => new(false), () => { });
         var hide = Need(Hide, vendor: true);
         var team = new Team { Materials = [hide], Mine = [Hide], Counted = false };
         this.current = team;
@@ -311,5 +428,64 @@ public class ShopperTests
         this.gb.NextResult = new() { Ok = true, State = "completed" };
         this.Wait();
         Assert.NotNull(team.CrossedOff);
+    }
+
+    [Fact]
+    public void ThingsAFriendAddsDuringATripAreBoughtToo()
+    {
+        Shopper kitty = new(this.gb, this.feet, _ => new(true, 5, [Beast], []), _ => 0, _ => 0, () => this.current!, () => new(false), () => { });
+        var hide = Need(Hide, vendor: true);
+        this.current = new Team { Materials = [hide], Mine = [Hide] };
+        void Wait() => kitty.Tick(this.now = this.now.AddSeconds(4), true);
+        kitty.Begin();
+        this.gb.NextResult = new() { Ok = true, State = "completed" };
+        (hide.Required, hide.InBag, hide.Missing, hide.BagTarget) = (8, 3, 5, 8); // Got all 3, but now 8 are needed.
+        Wait();
+        Assert.Equal(Stage.Buying, kitty.Stage);
+        Assert.Empty(this.feet.Hunts);
+        Assert.Contains("\"quantity\":8", this.gb.LastRequest);
+        Wait(); // This time nothing came back, so the shops don't have it.
+        Assert.Equal(Stage.Hunting, kitty.Stage);
+        Assert.Equal(2, this.gb.Started.Count);
+    }
+
+    [Fact]
+    public void WaitingForSomebodyElsesBaitNeverStartsCrafting()
+    {
+        var team = new Team { Materials = [Need(Fish, gathers: true, source: "Fish"), Need(Worm, vendor: true)], Mine = [Fish] };
+        this.current = team;
+        this.shopper.Begin();
+        Assert.Equal(Stage.WaitingForYou, this.shopper.Stage);
+        this.Wait();
+        Assert.Equal(Stage.WaitingForYou, this.shopper.Stage);
+        Assert.Empty(this.gb.Started);
+        this.bag[Worm] = 1;
+        this.Wait();
+        Assert.Equal(Stage.Fishing, this.shopper.Stage);
+    }
+
+    [Fact]
+    public void LosingGatherBuddyOnAHuntStopsTheTravelling()
+    {
+        this.gb.Materials = [Need(Hide)];
+        this.shopper.Begin();
+        var before = this.feet.Stops;
+        this.gb.Available = false;
+        this.Wait();
+        Assert.Equal((Stage.Idle, true), (this.shopper.Stage, this.shopper.Failed));
+        Assert.Equal(before + 1, this.feet.Stops);
+    }
+
+    [Fact]
+    public void ASharedListKeepsUpDuringATrip()
+    {
+        var ore = Need(Ore, gathers: true);
+        this.current = new Team { Materials = [ore], Mine = [Ore] };
+        this.shopper.Begin();
+        this.Wait();
+        ore.Missing = 0; // A friend got the rest.
+        this.Wait();
+        Assert.Equal(Stage.Gathering, this.shopper.Stage);
+        Assert.Equal(Aisle.InBag, this.shopper.Shelf.Single().Aisle);
     }
 }

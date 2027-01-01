@@ -3,6 +3,7 @@ using System.Numerics;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Ipc;
 using Dalamud.Plugin.Services;
+using KittyKart.Core;
 
 namespace KittyKart.Game;
 
@@ -24,7 +25,9 @@ public sealed class Navigation(IDalamudPluginInterface pi, IPluginLog log)
 
     public float BuildProgress => this.Try(this.buildProgress.InvokeFunc);
 
-    public bool Moving => this.Try(this.pathfinding.InvokeFunc) || this.Try(this.running.InvokeFunc);
+    public bool FindingRoute => this.Try(this.pathfinding.InvokeFunc);
+
+    public bool Moving => this.FindingRoute || this.Try(this.running.InvokeFunc);
 
     /// <summary>The ground at this spot, searching down from the sky.</summary>
     public Vector3? Ground(Vector2 at)
@@ -37,6 +40,7 @@ public sealed class Navigation(IDalamudPluginInterface pi, IPluginLog log)
 
     public bool MoveCloseTo(Vector3 to, bool fly, float range) => this.Try(() => this.moveCloseTo.InvokeFunc(to, fly, range));
 
+    /// <summary>Only stops what's moving already. <see cref="Brakes"/> does the rest.</summary>
     public void Stop() => this.Try(() => { if (this.stop.HasAction) this.stop.InvokeAction(); return true; });
 
     private T? Try<T>(Func<T> call)

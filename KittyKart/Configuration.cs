@@ -18,14 +18,13 @@ public class Configuration : IPluginConfiguration
     public ThemeName Theme { get; set; } = ThemeName.StrawberryMilk;
     public Coat Kitty { get; set; } = Coat.OrangeTabby;
     public bool UseHqIngredients { get; set; }
-    public bool Repair { get; set; } = true;
-    public bool ExtractMateria { get; set; }
 
     /// <summary>Send GatherBuddy Reborn fishing. Off means you catch the fish yourself.</summary>
     public bool CatchFish { get; set; } = true;
 
     /// <summary>A crafting run that was still going when the plugin closed.</summary>
     public string CraftingRun { get; set; } = "";
+    public CraftNotes CraftingNotes { get; set; } = new();
     /// <summary>The shared list you're on, or null.</summary>
     public SharedListSettings? Shared { get; set; }
 

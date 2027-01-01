@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.2.0 — 2027-01-01
+
+- Crafting that gets cut short, such as without a gearset or dark matter, is no longer crossed off as made. The kitty tells you what's not finished.
+- Stop in the middle of crafting, and finished gear in your armoury chest is crossed off too.
+- Stop means stop: your character no longer sets off a moment later.
+- If you're still fighting or in a duty when the last thing drops, the kitty waits, then carries on by itself.
+- When something can't be bought, such as from a vendor in a zone you haven't unlocked, the kitty leaves it to you and gets on with the rest.
+- Fishing for several kinds of fish no longer gets stuck when one bait runs out.
+- If GatherBuddy Reborn refuses to gather something, such as when your gear isn't good enough, the kitty tells you instead of waiting forever.
+- If crafting is lost to a crash or an update, what was already made still gets crossed off.
+- "Repair gear" and "Extract materia" are gone from the settings, because they did nothing. GatherBuddy Reborn follows its own Vulcan settings for both.
+- Leaving a shared list while your connection is coming back no longer puts you back on it.
+- If a trip to a monster you skipped earlier goes wrong, the kitty tells you why.
+- What you craft for a shared list counts right away, even while you're offline.
+- On a shared list, the bars keep moving while your kitty is out on a trip.
+- When a friend adds more during your trip, the kitty goes back for it instead of hunting monsters.
+- If a shared list ends while you're offline, or while you're crafting, what's left is still saved with your lists.
+- Changing an amount on a shared list isn't undone when a friend changes something at the same moment.
+
 ## 0.3.1.0 — 2026-12-31
 
 Fixes for shared lists:

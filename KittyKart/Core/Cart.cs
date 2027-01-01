@@ -21,7 +21,7 @@ public sealed class CartEntry
 }
 
 /// <param name="CatchFish">False when the player wants to fish themselves, or can't fish automatically.</param>
-public sealed record CraftOptions(bool UseHqIngredients, bool Repair, bool ExtractMateria, bool CatchFish = false);
+public sealed record CraftOptions(bool UseHqIngredients, bool CatchFish = false);
 
 public sealed record Bait(uint ItemId, string Name);
 
@@ -83,16 +83,10 @@ public static class Cart
     }
 
     /// <summary>Crosses off what a crafting run made.</summary>
-    public static void CrossOff(List<CartEntry> list, RunReply result)
+    /// <param name="made">How many, by recipe.</param>
+    public static void CrossOff(List<CartEntry> list, IReadOnlyDictionary<uint, int> made)
     {
-        foreach (var item in result.Items)
-        {
-            if (list.Find(e => e.RecipeId == item.RecipeId) is not { } entry) continue;
-            // Something made for this list can be used up by another recipe on it, so a finished run counts as all made.
-            entry.Made = result.Completed && !item.Skipped
-                ? entry.Quantity
-                : Math.Min(entry.Quantity, entry.Made + item.GainedNq + item.GainedHq);
-        }
+        foreach (var entry in list) entry.Made = Math.Min(entry.Quantity, entry.Made + made.GetValueOrDefault(entry.RecipeId));
     }
 }
 

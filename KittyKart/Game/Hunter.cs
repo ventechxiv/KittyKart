@@ -18,7 +18,7 @@ public sealed record Prey(Monster Monster, MonsterSpot Spot);
 /// <summary>Takes you to where a monster lives: teleport, mount up, then fly or ride there. It never fights.</summary>
 public sealed class Hunter(Navigation navigation, Func<uint, ItemOrigin> originOf) : ITraveller
 {
-    private enum Step { Idle, Teleporting, WaitingForZone, LoadingMap, Mounting, Moving }
+    private enum Step { Idle, WaitingForYou, Teleporting, WaitingForZone, LoadingMap, Mounting, Moving }
 
     private const uint MountRoulette = 9; // General action.
     private const float WorthMounting = 40;
@@ -26,6 +26,7 @@ public sealed class Hunter(Navigation navigation, Func<uint, ItemOrigin> originO
     private const int MostTries = 3;
 
     private readonly Dictionary<uint, (float X, float Z)> aetherytes = FindAetherytes();
+    private readonly Brakes brakes = new(() => navigation.FindingRoute, navigation.Stop);
     private Step step;
     private DateTime nextTick;
     private DateTime stepSince;
@@ -76,17 +77,24 @@ public sealed class Hunter(Navigation navigation, Func<uint, ItemOrigin> originO
 
         if (BusyWith() is { } busy)
         {
-            this.Message = $"{prey.Monster.Name} is flagged on your map, but I can't travel while you're {busy}.";
+            this.Enter(Step.WaitingForYou, WaitMessage(prey, busy));
             return;
         }
 
+        this.SetOut(prey);
+    }
+
+    private static string WaitMessage(Prey prey, string busy) => $"Next up: {prey.Monster.Name}! It's flagged on your map. I can't travel while you're {busy}, so we'll go right after.";
+
+    private void SetOut(Prey prey)
+    {
         if (Plugin.ClientState.TerritoryType == prey.Spot.Territory) this.Enter(Step.LoadingMap, "Checking the map...");
         else this.Teleport(prey);
     }
 
     public void Stop()
     {
-        if (this.step is Step.Moving) navigation.Stop();
+        if (this.step is Step.Moving) this.brakes.Stop();
         this.Enter(Step.Idle, "");
     }
 
@@ -102,6 +110,7 @@ public sealed class Hunter(Navigation navigation, Func<uint, ItemOrigin> originO
 
     public void Tick(DateTime now)
     {
+        if (!this.brakes.Clear()) return;
         if (this.step == Step.Idle || now < this.nextTick || this.Target is not { } prey) return;
         this.nextTick = now.AddSeconds(0.25);
         var inStep = now - this.stepSince;
@@ -113,7 +122,7 @@ public sealed class Hunter(Navigation navigation, Func<uint, ItemOrigin> originO
 
         var loading = Plugin.Condition[ConditionFlag.BetweenAreas] || Plugin.Condition[ConditionFlag.BetweenAreas51] || Plugin.Objects.LocalPlayer == null;
         var arrived = Plugin.ClientState.TerritoryType == prey.Spot.Territory;
-        if (this.step is not (Step.Teleporting or Step.WaitingForZone) && (!arrived || loading))
+        if (this.step is not (Step.WaitingForYou or Step.Teleporting or Step.WaitingForZone) && (!arrived || loading))
         {
             this.Fail("I stopped because you left the zone.");
             return;
@@ -121,6 +130,11 @@ public sealed class Hunter(Navigation navigation, Func<uint, ItemOrigin> originO
 
         switch (this.step)
         {
+            case Step.WaitingForYou:
+                // A short calm moment, because fights and shop windows often end with a flicker.
+                if (BusyWith() is { } busy) this.Enter(Step.WaitingForYou, WaitMessage(prey, busy));
+                else if (inStep > TimeSpan.FromSeconds(1)) this.SetOut(prey);
+                break;
             case Step.Teleporting or Step.WaitingForZone when arrived && !loading:
                 this.Enter(Step.LoadingMap, "Checking the map...");
                 break;
@@ -222,7 +236,7 @@ public sealed class Hunter(Navigation navigation, Func<uint, ItemOrigin> originO
             this.closingIn = true;
             if (Vector3.Distance(quarry.Position, this.destination) > CloseEnough)
             {
-                navigation.Stop();
+                this.brakes.Stop();
                 this.destination = quarry.Position;
                 this.StartMounting(prey);
                 return;
@@ -259,7 +273,8 @@ public sealed class Hunter(Navigation navigation, Func<uint, ItemOrigin> originO
 
     private static float Flat(Vector3 a, Vector3 b) => Vector2.Distance(new Vector2(a.X, a.Z), new Vector2(b.X, b.Z));
 
-    private static string? BusyWith()
+    /// <summary>What the player is in the middle of, to go after "you're", or null.</summary>
+    public static string? BusyWith()
     {
         var c = Plugin.Condition;
         if (Plugin.Objects.LocalPlayer == null || c[ConditionFlag.BetweenAreas]) return "loading";
@@ -267,7 +282,7 @@ public sealed class Hunter(Navigation navigation, Func<uint, ItemOrigin> originO
         if (c[ConditionFlag.BoundByDuty]) return "in a duty";
         if (c[ConditionFlag.Crafting] || c[ConditionFlag.PreparingToCraft]) return "crafting";
         if (c[ConditionFlag.Gathering]) return "gathering";
-        if (c[ConditionFlag.OccupiedInQuestEvent] || c[ConditionFlag.OccupiedInEvent] || c[ConditionFlag.Occupied]) return "busy";
+        if (c[ConditionFlag.OccupiedInQuestEvent] || c[ConditionFlag.OccupiedInEvent] || c[ConditionFlag.OccupiedSummoningBell] || c[ConditionFlag.Occupied]) return "busy";
         return null;
     }
 

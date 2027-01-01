@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
@@ -47,6 +48,9 @@ public sealed class RunReply : Reply
     public List<RejectedItem> Rejected { get; set; } = [];
 
     public bool Completed => this.State == "completed";
+
+    /// <summary>A vendor trip that got to the end of its list, but couldn't get everything. Only the words tell that from being stopped.</summary>
+    public bool SkippedSome => this.State == "stopped" && this.Reason?.Contains("' completed with ", StringComparison.Ordinal) == true;
 }
 
 public sealed class RunItem
@@ -75,6 +79,13 @@ public sealed class RunStatus : Reply
     public int QueueCount { get; set; }
     public string? CurrentItemName { get; set; }
     public string? AutoGatherStatus { get; set; }
+
+    /// <summary>Only in the gathering status. Null when that couldn't be read.</summary>
+    public bool? AutoGatherEnabled { get; set; }
+
+    /// <summary>What a crafting run is doing, such as <see cref="WaitingForGather"/>.</summary>
+    public string? State { get; set; }
+    public const string WaitingForGather = "WaitingForGather";
     public string? StatusText { get; set; }
     public List<RunItem> Items { get; set; } = [];
 }
@@ -103,6 +114,7 @@ public static class GatherBuddyMessages
     }
 
     /// <summary>Half-made ingredients in the bag are used, but finished items you already own are left alone.</summary>
+    /// <remarks>GatherBuddy Reborn also takes repair and materia settings here, but 7.5.8.40 ignores them and uses its own.</remarks>
     public static string CraftRequest(IEnumerable<CartEntry> entries, CraftOptions options) => JsonSerializer.Serialize(new
     {
         Name = "KittyKart",
@@ -110,8 +122,6 @@ public static class GatherBuddyMessages
         SkipIfEnough = true,
         SkipFinalIfEnough = false,
         UseAllHq = options.UseHqIngredients,
-        options.Repair,
-        options.ExtractMateria,
     }, Options);
 
     /// <summary>Vendor quantities are totals to have in the bag, not extra ones to buy.</summary>

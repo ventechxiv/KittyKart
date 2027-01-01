@@ -217,7 +217,7 @@ export class SharedListRoom {
     const items = msg.items;
     if (typeof items !== "object" || items === null || Array.isArray(items)) return this.error(conn, "invalid", "Bad items");
     const all = Object.entries(items);
-    if (all.length > MAX_ITEMS || !all.every(([id, n]) => /^[1-9]\d{0,9}$/.test(id) && isInt(n, 0, MAX_COUNT))) return this.error(conn, "invalid", "Bad items");
+    if (all.length > MAX_ITEMS || !all.every(([id, n]) => /^[1-9]\d{0,9}$/.test(id) && isId(Number(id)) && isInt(n, 0, MAX_COUNT))) return this.error(conn, "invalid", "Bad items");
     me.have = Object.fromEntries(all.filter(([, n]) => (n as number) > 0)) as Record<string, number>;
     this.memberChanged(me);
   }

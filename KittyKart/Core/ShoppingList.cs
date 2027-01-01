@@ -19,10 +19,9 @@ public interface IShoppingList
     bool CountedSince(DateTime when);
 
     void CraftingStarted();
-    void CrossOff(RunReply result);
-
-    /// <summary>The crafting run ended without a result.</summary>
-    void CraftingLost();
+    /// <summary>The crafting run ended.</summary>
+    /// <param name="made">How many it made, by recipe.</param>
+    void CrossOff(IReadOnlyDictionary<uint, int> made);
 }
 
 public sealed class OwnList(List<CartEntry> entries) : IShoppingList
@@ -32,6 +31,5 @@ public sealed class OwnList(List<CartEntry> entries) : IShoppingList
     public bool IsMine(uint itemId) => true;
     public bool CountedSince(DateTime when) => true;
     public void CraftingStarted() { }
-    public void CraftingLost() { }
-    public void CrossOff(RunReply result) => Cart.CrossOff(entries, result);
+    public void CrossOff(IReadOnlyDictionary<uint, int> made) => Cart.CrossOff(entries, made);
 }

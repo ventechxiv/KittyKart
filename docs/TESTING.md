@@ -20,7 +20,7 @@ The plugin loads and its window opens in game without errors. None of the checks
 12. Share a list and join it from a second PC. Both show the same amounts, and picking something up shows on the other within
     a few seconds, with the name and "+1".
 13. Teleporting and logging out never make your counts drop to zero for the others.
-14. Tick two gatherable items and press "Get what I ticked!": only those are fetched, and it stops when everybody together has enough.
+14. Tick two gatherable items and press "Get what I ticked!": only those are fetched, and it stops once it has what was missing when it set off.
 15. Trade everything to one player. "Craft it all!" crafts, and it's crossed off for both.
 16. Reload the plugin while on a shared list: it reconnects as the same player.
 17. Leave: your own list is back, unchanged.
@@ -38,6 +38,17 @@ The plugin loads and its window opens in game without errors. None of the checks
     buys it and stays put.
 23. While one player crafts for everyone, the other one's list keeps saying "Collected".
 24. Turn off the internet, leave a shared list, and turn it back on: you disappear from the other player's list.
+
+### Audit fixes (0.3.2.0)
+
+25. Press **Go!** for a monster far away in a flying zone, then **Stop** the moment you've mounted up: you stay put.
+26. Two different monster drops on one list, and get the last of the first one while something else is still hitting you: the
+    kitty travels to the second one after the fight.
+27. Put something on the list for a job without a gearset: it isn't crossed off, and the kitty says it's not finished.
+28. Craft a few pieces of gear and press **Stop** halfway: the finished ones are crossed off.
+29. Shared list: the bars move while your kitty is gathering. Click **+** five times quickly: it goes up by five for both of you.
+30. Close the game while on a shared list, have the owner end it, and start again: what's left is with your lists.
+31. Put something on the list from a vendor in a zone you haven't unlocked, plus something to gather: the kitty gathers, then leaves the vendor item to you.
 
 ## Self-audit, 2026-12-22
 

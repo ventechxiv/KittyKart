@@ -66,6 +66,7 @@ public sealed class ShareLink : IShareLink
     private readonly CancellationTokenSource stop = new();
     private readonly ConcurrentQueue<LinkEvent> inbox = new();
     private volatile Channel<string>? outbox;
+    private volatile bool disposed;
 
     /// <param name="staysAway">Don't come back once the server has said goodbye.</param>
     public ShareLink(Uri address, string hello, bool staysAway = false)
@@ -81,11 +82,22 @@ public sealed class ShareLink : IShareLink
 
     public void Send(string text) => this.outbox?.Writer.TryWrite(text);
 
-    /// <summary>What's already been sent, such as a goodbye, still gets a moment to go out.</summary>
+    /// <summary>
+    /// What's already been sent, such as a goodbye, still gets a moment to go out. Without a connection it's over at once,
+    /// because saying hello after leaving would put the player back on the list.
+    /// </summary>
     public void Dispose()
     {
-        this.outbox?.Writer.TryComplete();
-        this.stop.CancelAfter(TimeSpan.FromSeconds(1));
+        this.disposed = true;
+        if (this.outbox is { } open)
+        {
+            open.Writer.TryComplete();
+            this.stop.CancelAfter(TimeSpan.FromSeconds(1));
+        }
+        else
+        {
+            this.stop.Cancel();
+        }
     }
 
     private async Task Run()
@@ -107,6 +119,7 @@ public sealed class ShareLink : IShareLink
                 var channel = Channel.CreateBounded<string>(200);
                 channel.Writer.TryWrite(this.hello);
                 this.outbox = channel;
+                if (this.disposed) return;
                 var sending = this.SendAll(socket, channel.Reader, ended);
                 try
                 {
@@ -123,9 +136,9 @@ public sealed class ShareLink : IShareLink
                     await sending.ConfigureAwait(false);
                 }
             }
-            catch (Exception e) when (e is WebSocketException or OperationCanceledException or IOException or HttpRequestException or InvalidDataException)
+            catch (Exception)
             {
-                // Offline. Try again below.
+                // Offline, most likely. Whatever it was, trying again below beats going quiet for good.
             }
 
             this.inbox.Enqueue(new LinkEvent(null, (int?)socket.CloseStatus));

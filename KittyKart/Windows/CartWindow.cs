@@ -27,6 +27,7 @@ public sealed class CartWindow : Window
     private string searched = "";
     private List<Craftable> results = [];
     private int quantity = 1;
+    private (uint Recipe, int Quantity)? typing;
     private ImRaii.ColorDisposable? colours;
     private ImRaii.StyleDisposable? shapes;
 
@@ -178,7 +179,7 @@ public sealed class CartWindow : Window
             if (popup.Success)
             {
                 ImGui.Text("Your things stop counting, and you go back to your own list.");
-                if (shared.Entries.Any(e => !e.Done))
+                if (shared.Copy().Any(e => !e.Done))
                 {
                     if (ImGui.Button("Save what's left and leave")) this.plugin.LeaveShared(forEveryone: false, keepCopy: true);
                     Hint("Puts a copy of the unfinished things with your own lists.");
@@ -257,7 +258,7 @@ public sealed class CartWindow : Window
     private void TeamTools(SharedList shared, IReadOnlyList<ShelfItem> shelf)
     {
         using var disabled = ImRaii.Disabled(!shared.Connected || this.Shopper.Stage != Stage.Idle);
-        var free = shelf.Where(s => s.Aisle != Aisle.InBag && shared.ClaimedBy(s.Material.ItemId) is not { Online: true }).Select(s => s.Material.ItemId).ToList();
+        var free = shelf.Where(s => s.Aisle != Aisle.InBag && shared.Needs.Any(n => n.ItemId == s.Material.ItemId) && shared.ClaimedBy(s.Material.ItemId) is not { Online: true }).Select(s => s.Material.ItemId).ToList();
         if (free.Count > 0 && ImGui.Button("I'll get the rest")) shared.Claim(free, true);
         if (free.Count > 0) Hint("Ticks everything nobody else is getting.");
         if (shared.Me is not { Claims.Count: > 0 } me) return;
@@ -296,7 +297,7 @@ public sealed class CartWindow : Window
 
     private string Speech()
     {
-        if (this.plugin.Hunter is { Message.Length: > 0 } hunter && (hunter.Travelling || this.Shopper.Stage is Stage.Idle or Stage.Hunting)) return hunter.Message;
+        if (this.plugin.Hunter is { Message.Length: > 0 } hunter && (hunter.Travelling || this.Shopper.Stage is Stage.Idle or Stage.Hunting or Stage.WaitingForYou)) return hunter.Message;
         if (this.Shopper.Status is { } status && this.Shopper.Stage is Stage.Crafting or Stage.Buying or Stage.Fishing or Stage.Gathering)
         {
             if (status.Paused) return $"Paused. {status.PauseReason}";
@@ -335,8 +336,7 @@ public sealed class CartWindow : Window
         ImGui.Separator();
         this.Toggle("Use HQ ingredients", "Asks GatherBuddy Reborn to craft with high-quality ingredients.", this.Config.UseHqIngredients, v => this.Config.UseHqIngredients = v);
         this.Toggle("Catch fish", "Sends GatherBuddy Reborn fishing, with AutoHook on the rod. Turn it off to catch the fish yourself.", this.Config.CatchFish, v => this.Config.CatchFish = v);
-        this.Toggle("Repair gear while crafting", "Repairs when gear drops below 50%.", this.Config.Repair, v => this.Config.Repair = v);
-        this.Toggle("Extract materia while crafting", "Extracts materia from gear that's fully spiritbonded.", this.Config.ExtractMateria, v => this.Config.ExtractMateria = v);
+        ImGui.TextDisabled("Repairs and materia: see GatherBuddy Reborn's Vulcan settings.");
     }
 
     private void Toggle(string label, string hint, bool value, Action<bool> set)
@@ -477,26 +477,35 @@ public sealed class CartWindow : Window
             foreach (var entry in entries)
             {
                 using var id = ImRaii.PushId((int)entry.RecipeId);
-                if (this.plugin.Recipes.Of(entry.RecipeId) is not { } item) continue;
+                // Shown even when the game doesn't know it, or nobody could take it off again.
+                var item = this.plugin.Recipes.Of(entry.RecipeId);
+                var name = item == null ? "Unknown recipe" : $"{item.Name} ({item.Recipes.FirstOrDefault(r => r.RecipeId == entry.RecipeId)?.Job})";
                 if (ImGui.Button("x")) remove = entry;
                 Hint("Take it out of the kart");
                 ImGui.SameLine();
-                var wanted = entry.Quantity;
+                // Kept apart on a shared list, where the entries are replaced whenever a friend changes something.
+                var wanted = this.typing is { } typed && typed.Recipe == entry.RecipeId ? typed.Quantity : this.Shared?.QuantityOf(entry) ?? entry.Quantity;
                 ImGui.SetNextItemWidth(90 * Scale);
-                if (ImGui.InputInt("##wanted", ref wanted)) entry.Quantity = Math.Clamp(wanted, Math.Max(1, entry.Made), CartEntry.Most);
-                if (ImGui.IsItemDeactivatedAfterEdit()) this.Change(() => this.Shared?.SetQuantity(entry.RecipeId, entry.Quantity));
+                if (ImGui.InputInt("##wanted", ref wanted))
+                {
+                    wanted = Math.Clamp(wanted, Math.Max(1, entry.Made), CartEntry.Most);
+                    if (this.Shared == null) entry.Quantity = wanted;
+                    else this.typing = (entry.RecipeId, wanted);
+                }
+
+                if (ImGui.IsItemDeactivatedAfterEdit()) this.Change(() => this.Shared?.SetQuantity(entry.RecipeId, wanted));
                 ImGui.SameLine();
-                Icon(item.Icon);
+                if (item != null) Icon(item.Icon);
                 ImGui.AlignTextToFramePadding();
-                var job = item.Recipes.FirstOrDefault(r => r.RecipeId == entry.RecipeId)?.Job;
                 using (ImRaii.PushColor(ImGuiCol.Text, entry.Done ? this.Theme.Soft : this.Theme.Text))
-                    ImGui.Text(entry.Made > 0 && !entry.Done ? $"{item.Name} ({job}), {entry.Made} made" : $"{item.Name} ({job})");
+                    ImGui.Text(entry.Made > 0 && !entry.Done ? $"{name}, {entry.Made} made" : name);
                 if (!entry.Done) continue;
                 Vector2 left = ImGui.GetItemRectMin(), right = ImGui.GetItemRectMax();
                 var middle = (left.Y + right.Y) / 2;
                 ImGui.GetWindowDrawList().AddLine(left with { Y = middle }, right with { Y = middle }, ImGui.GetColorU32(this.Theme.Soft), 2 * Scale);
             }
 
+            if (!ImGui.IsAnyItemActive()) this.typing = null;
             if (entries.Any(e => e.Done) && ImGui.Button("Clear finished")) this.Change(() =>
             {
                 if (this.Shared != null) this.Shared.ClearFinished();
@@ -620,6 +629,7 @@ public sealed class CartWindow : Window
     {
         this.PlainRow(item);
         using var indent = ImRaii.PushIndent(ImGui.GetFrameHeightWithSpacing(), false);
+        if (Plugin.IsPutAway(item.Material.ItemId)) ImGui.TextWrapped("You have this on you or in your armoury chest. Move it to your bag, so it can be used.");
         foreach (var note in Notes(item)) ImGui.TextWrapped(note);
         this.LookUp(item);
     }
@@ -656,7 +666,7 @@ public sealed class CartWindow : Window
         var height = 40 * Scale;
         if (this.Shopper.Stage == Stage.Idle && !this.plugin.Hunter.Travelling)
         {
-            var ready = this.plugin.SourcesReady && this.plugin.GatherBuddy.Available && this.Entries.Any(e => !e.Done);
+            var ready = this.plugin.SourcesReady && !this.plugin.StartingToShare && this.plugin.GatherBuddy.Available && this.Entries.Any(e => !e.Done);
             using var disabled = ImRaii.Disabled(!ready);
             using var colour = ImRaii.PushColor(ImGuiCol.Button, this.Theme.Accent).Push(ImGuiCol.Text, this.Theme.OnAccent);
             var width = -1f;

@@ -46,8 +46,9 @@ public class SharingTests
         public readonly Queue<LinkEvent> Inbox = [];
         public readonly List<string> Sent = [];
         public bool TryReceive(out LinkEvent next) => this.Inbox.TryDequeue(out next!);
+        public bool Closed;
         public void Send(string text) => this.Sent.Add(text);
-        public void Dispose() { }
+        public void Dispose() => this.Closed = true;
     }
 
     private readonly FakeLink link = new();
@@ -102,7 +103,7 @@ public class SharingTests
         this.Tick(list);
         list.CraftingStarted();
         this.link.Sent.Clear();
-        list.CrossOff(new() { State = "completed", Items = [new() { RecipeId = SwordRecipe, GainedHq = 1 }] });
+        list.CrossOff(new Dictionary<uint, int> { [SwordRecipe] = 2 });
         Assert.Contains("\"r\":100,\"n\":2", this.link.Sent.Single());
         var id = this.settings.Unsent.Single().Id;
         this.link.Sent.Clear();
@@ -128,7 +129,7 @@ public class SharingTests
         Assert.All(list.TeamMaterials, m => Assert.Equal(0, m.Missing));
         Assert.Contains("\"1\":7", this.link.Sent.Single()); // The others are told the same.
         this.link.Sent.Clear();
-        list.CrossOff(new() { State = "stopped", Items = [new() { RecipeId = SwordRecipe, GainedNq = 1 }] });
+        list.CrossOff(new Dictionary<uint, int> { [SwordRecipe] = 1 });
         this.Tick(list, new() { [Ore] = 1 });
         Assert.Contains("made", this.link.Sent[0]); // Crossed off first, so nothing looks missing in between.
         Assert.Contains("\"items\":{\"1\":1}", this.link.Sent[1]);
@@ -141,7 +142,7 @@ public class SharingTests
         this.link.Inbox.Enqueue(new(State));
         this.Tick(list, new() { [Ore] = 7 });
         list.CraftingStarted();
-        list.CraftingLost();
+        list.CrossOff(new Dictionary<uint, int>());
         this.Tick(list);
         Assert.Equal(7, list.TeamMaterials.Single(m => m.ItemId == Ore).Missing);
         Assert.Empty(this.settings.Making);
@@ -164,7 +165,7 @@ public class SharingTests
         this.link.Inbox.Enqueue(new(State));
         this.Tick(list);
         list.CraftingStarted();
-        list.CrossOff(new() { State = "completed", Items = [new() { RecipeId = SwordRecipe }] });
+        list.CrossOff(new Dictionary<uint, int> { [SwordRecipe] = 2 });
         int Sent() => this.link.Sent.Count(s => s.Contains("made"));
         Assert.Equal(1, Sent());
         for (var i = 0; i < 4; i++) this.Tick(list);
@@ -175,11 +176,132 @@ public class SharingTests
     }
 
     [Fact]
+    public void AListEndedWhileCraftingHangsUpAndKeepsWhatWasMade()
+    {
+        using var list = this.Open();
+        this.link.Inbox.Enqueue(new(State));
+        this.Tick(list);
+        list.CraftingStarted();
+        this.link.Inbox.Enqueue(new("""{"t":"error","code":"closed","message":"Over."}"""));
+        this.Tick(list);
+        Assert.Equal("Over.", list.Ended);
+        Assert.True(this.link.Closed);
+        list.CrossOff(new Dictionary<uint, int> { [SwordRecipe] = 1 });
+        Assert.Equal(1, list.Copy().Single().Remaining);
+    }
+
+    [Fact]
+    public void AListThatEndedWhileAwayCanStillBeCopied()
+    {
+        using (var before = this.Open())
+        {
+            this.link.Inbox.Enqueue(new(State));
+            this.Tick(before);
+        }
+
+        using var list = this.Open();
+        this.link.Inbox.Enqueue(new("""{"t":"error","code":"not_found","message":"Gone."}"""));
+        this.Tick(list);
+        Assert.Equal("Gone.", list.Ended);
+        Assert.Equal(2, list.Copy().Single().Remaining);
+    }
+
+    [Fact]
+    public void QuickClicksCountOnEvenWhenTheServerIsSlow()
+    {
+        using var list = this.Open();
+        this.link.Inbox.Enqueue(new(State));
+        this.Tick(list);
+        list.SetQuantity(SwordRecipe, list.QuantityOf(list.Entries[0]) + 1);
+        list.SetQuantity(SwordRecipe, list.QuantityOf(list.Entries[0]) + 1);
+        this.link.Inbox.Enqueue(new("""{"t":"entries","entries":[{"r":100,"q":3,"m":0}]}""")); // The answer to the first click.
+        list.Tick(this.now = this.now.AddSeconds(0.3), _ => 0);
+        list.SetQuantity(SwordRecipe, list.QuantityOf(list.Entries[0]) + 1);
+        Assert.Contains("\"q\":5", this.link.Sent.Last(s => s.Contains("set")));
+        this.Tick(list);
+        Assert.Equal(3, list.QuantityOf(list.Entries[0])); // In the end the server decides.
+    }
+
+    [Fact]
+    public void AnOldCountComingBackDoesNotReplaceOurOwn()
+    {
+        using var list = this.Open();
+        this.link.Inbox.Enqueue(new(State));
+        this.Tick(list, new() { [Ore] = 7 });
+        this.link.Inbox.Enqueue(new("""{"t":"member","member":{"id":1,"name":"Miso","online":true,"owner":true,"have":{"1":1},"claims":[1,2]}}"""));
+        list.Tick(this.now.AddSeconds(0.1), _ => 7);
+        Assert.Equal(0, list.TeamMaterials.Single(m => m.ItemId == Ore).Missing);
+        Assert.True(list.IsMine(Hide)); // The rest of it is news.
+    }
+
+    [Fact]
+    public async Task AConnectionStillOpeningWhenYouLeaveNeverSaysHello()
+    {
+        using var port = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        port.Start();
+        var address = $"localhost:{((System.Net.IPEndPoint)port.LocalEndpoint).Port}";
+        port.Stop();
+        using var server = new System.Net.HttpListener();
+        server.Prefixes.Add($"http://{address}/");
+        server.Start();
+        var link = new ShareLink(new Uri($"ws://{address}/"), "hello");
+        var request = await server.GetContextAsync().WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        link.Dispose();
+        string? heard = null;
+        try
+        {
+            var socket = (await request.AcceptWebSocketAsync(null)).WebSocket;
+            var buffer = new byte[100];
+            var got = await socket.ReceiveAsync(buffer, TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
+            heard = System.Text.Encoding.UTF8.GetString(buffer, 0, got.Count);
+        }
+        catch (Exception e) when (e is System.Net.WebSockets.WebSocketException or System.Net.HttpListenerException or TimeoutException or System.IO.IOException or ObjectDisposedException)
+        {
+            // Gone, as it should be.
+        }
+
+        Assert.True(string.IsNullOrEmpty(heard), heard);
+    }
+
+    [Fact]
+    public void CraftsFinishedOfflineCountStraightAway()
+    {
+        using var list = this.Open();
+        this.link.Inbox.Enqueue(new(State));
+        this.Tick(list, new() { [Ore] = 7, [Hide] = 2 });
+        list.CraftingStarted();
+        this.link.Inbox.Enqueue(new((string?)null));
+        this.Tick(list);
+        list.CrossOff(new Dictionary<uint, int> { [SwordRecipe] = 1 });
+        this.Tick(list);
+        Assert.Equal(1, list.Entries.Single().Made);
+        Assert.Equal(6, list.TeamMaterials.Single(m => m.ItemId == Ore).Required);
+        list.CrossOff(new Dictionary<uint, int> { [SwordRecipe] = 1 });
+        Assert.True(list.Entries.Single().Done);
+        Assert.Empty(list.TeamMaterials);
+    }
+
+    [Fact]
+    public void ARouteStillBeingWorkedOutIsStoppedOnceItArrives()
+    {
+        var (finding, stops) = (true, 0);
+        var brakes = new Brakes(() => finding, () => stops++);
+        Assert.True(brakes.Clear());
+        brakes.Stop();
+        Assert.False(brakes.Clear());
+        Assert.Equal(1, stops);
+        finding = false;
+        Assert.True(brakes.Clear());
+        Assert.True(brakes.Clear());
+        Assert.Equal(2, stops);
+    }
+
+    [Fact]
     public void NothingIsSentBeforeTheServerLetsUsIn()
     {
         using var list = this.Open();
         this.settings.Making = new() { [SwordRecipe] = 2 };
-        list.CrossOff(new() { State = "completed", Items = [new() { RecipeId = SwordRecipe }] });
+        list.CrossOff(new Dictionary<uint, int> { [SwordRecipe] = 2 });
         this.Tick(list);
         Assert.Empty(this.link.Sent);
         this.link.Inbox.Enqueue(new(State));
@@ -347,7 +469,7 @@ public class SharingServerTests
         await Until(players, () => players.All(p => p.List.Members.Count(m => m.Online) == 8), "and comes back");
 
         first.List.CraftingStarted();
-        first.List.CrossOff(new() { State = "completed", Items = [new() { RecipeId = 100 }] });
+        first.List.CrossOff(new Dictionary<uint, int> { [100] = 8 });
         await Until(players, () => players.All(p => p.List.Entries.Single().Done), "crossed off for everybody");
 
         await players[7].Leave();

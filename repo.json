@@ -3,10 +3,10 @@
     "Author": "ventechxiv",
     "Name": "KittyKart",
     "InternalName": "KittyKart",
-    "AssemblyVersion": "0.3.1.0",
+    "AssemblyVersion": "0.3.2.0",
     "Punchline": "A grocery list for crafters. Tell the kitty what you want to make!",
     "Description": "Write down what you want to craft. KittyKart works out the ingredients, tells you where to get each one, has GatherBuddy Reborn buy, gather, fish and craft what it can, and takes you to the monsters that drop the rest.\n\nShare a list with friends and watch everything come in live.\n\nNeeds the GatherBuddy Reborn and vnavmesh plugins. Buying from vendors also needs Allagan Tools, and fishing needs AutoHook.\n\nCommands (/kk works too):\n/kittykart - open or close the kart\n/kittykart go - go shopping\n/kittykart stop - stop everything\n/kittykart join <code> - join a shared list\n/kittykart changelog - what's new",
-    "Changelog": "0.3.1.0: Shared list fixes. No more hunting for things just bought, no collecting again what a crafter uses up, and leaving works offline too.",
+    "Changelog": "0.3.2.0: Lots of fixes. Stop really stops, unfinished crafts are not crossed off, one thing that can't be bought no longer holds up the rest, and shared lists keep up better.",
     "ApplicableVersion": "any",
     "RepoUrl": "https://github.com/ventechxiv/KittyKart",
     "Tags": [
@@ -21,9 +21,9 @@
     "LoadPriority": 0,
     "IsTestingExclusive": false,
     "AcceptsFeedback": true,
-    "LastUpdate": 1798738793,
-    "DownloadLinkInstall": "https://github.com/ventechxiv/KittyKart/releases/download/v0.3.1.0/latest.zip",
-    "DownloadLinkUpdate": "https://github.com/ventechxiv/KittyKart/releases/download/v0.3.1.0/latest.zip",
-    "DownloadLinkTesting": "https://github.com/ventechxiv/KittyKart/releases/download/v0.3.1.0/latest.zip"
+    "LastUpdate": 1798790898,
+    "DownloadLinkInstall": "https://github.com/ventechxiv/KittyKart/releases/download/v0.3.2.0/latest.zip",
+    "DownloadLinkUpdate": "https://github.com/ventechxiv/KittyKart/releases/download/v0.3.2.0/latest.zip",
+    "DownloadLinkTesting": "https://github.com/ventechxiv/KittyKart/releases/download/v0.3.2.0/latest.zip"
   }
 ]

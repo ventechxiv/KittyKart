@@ -21,16 +21,50 @@ public class CoreTests
     public void AStoppedRunCrossesOffOnlyWhatWasMade()
     {
         var list = new List<CartEntry> { new() { RecipeId = 1, Quantity = 5 }, new() { RecipeId = 2, Quantity = 1 } };
-        Cart.CrossOff(list, new RunReply { State = "stopped", Items = [new() { RecipeId = 1, GainedNq = 1, GainedHq = 2 }, new() { RecipeId = 2, GainedNq = 3 }] });
+        var tally = Tally("stopped", new() { Asked = new() { [1] = 5, [2] = 1 } }, new() { RecipeId = 1, ItemId = 10, GainedNq = 1, GainedHq = 2 }, new() { RecipeId = 2, ItemId = 20, GainedNq = 3 });
+        Cart.CrossOff(list, tally.Made);
         Assert.Equal((2, 0), (list[0].Remaining, list[1].Remaining));
     }
 
+    private static CraftTally Tally(string state, CraftNotes notes, params RunItem[] items) => CraftTally.Of(new() { State = state, Items = [.. items] }, notes);
+
     [Fact]
-    public void AFinishedRunCrossesOffIngredientsThatGotUsedUpButNotSkippedOnes()
+    public void ARunThatGaveUpIsNotCrossedOff()
     {
-        var list = new List<CartEntry> { new() { RecipeId = 1, Quantity = 5 }, new() { RecipeId = 2, Quantity = 1 } };
-        Cart.CrossOff(list, new RunReply { State = "completed", Items = [new() { RecipeId = 1 }, new() { RecipeId = 2, Skipped = true }] });
-        Assert.Equal((0, 1), (list[0].Remaining, list[1].Remaining));
+        var tally = Tally("completed", new() { Asked = new() { [1] = 5, [2] = 2 } }, new() { RecipeId = 1, ItemId = 10, Name = "Sword", GainedNq = 2 }, new() { RecipeId = 2, ItemId = 20, Name = "Shield", Skipped = true });
+        Assert.Equal(new() { [1] = 2 }, tally.Made);
+        Assert.Equal(["Sword", "Shield"], tally.Short);
+    }
+
+    [Fact]
+    public void IngredientsUsedUpByAnotherRecipeCountOnlyWhenTheyWereMade()
+    {
+        CraftNotes notes = new() { Asked = new() { [1] = 5, [3] = 1 }, Has = new() { [10] = 0 } };
+        var tally = Tally("completed", notes, new() { RecipeId = 1, ItemId = 10, Name = "Ingot" }, new() { RecipeId = 3, ItemId = 40, GainedHq = 1 });
+        Assert.Equal(["Ingot"], tally.Short);
+        foreach (var now in new[] { 2, 5, 0 }) notes.Count(_ => now);
+        tally = Tally("completed", notes, new() { RecipeId = 1, ItemId = 10 }, new() { RecipeId = 3, ItemId = 40, GainedHq = 1 });
+        Assert.Equal(new() { [1] = 5, [3] = 1 }, tally.Made);
+        Assert.Empty(tally.Short);
+    }
+
+    [Theory]
+    [InlineData("completed")]
+    [InlineData("stopped")]
+    public void WhatCameInCountsAsMadeEvenWhenItLeftTheBagAgain(string state)
+    {
+        CraftNotes notes = new() { Asked = new() { [5] = 120 }, Has = new() { [30] = 3 } };
+        foreach (int? now in new int?[] { 3, 50, null, 103, 0, 20 }) notes.Count(_ => now); // Handed in a hundred on the way.
+        var tally = Tally(state, notes, new RunItem { RecipeId = 5, ItemId = 30, GainedNq = 17 });
+        Assert.Equal(new() { [5] = 120 }, tally.Made);
+        Assert.Empty(tally.Short);
+    }
+
+    [Fact]
+    public void TwoRecipesForTheSameItemShareWhatWasMade()
+    {
+        var tally = Tally("stopped", new() { Asked = new() { [1] = 3, [2] = 3 } }, new() { RecipeId = 1, ItemId = 10, GainedNq = 4 }, new() { RecipeId = 2, ItemId = 10, GainedNq = 4 });
+        Assert.Equal(new() { [1] = 3, [2] = 1 }, tally.Made);
     }
 
     [Theory]
@@ -55,8 +89,8 @@ public class CoreTests
     [Fact]
     public void RequestsUseTheNamesGatherBuddyExpects()
     {
-        var json = GatherBuddyMessages.CraftRequest([new() { RecipeId = 7, Quantity = 3, Made = 1 }, new() { RecipeId = 8, Quantity = 1, Made = 1 }], new(false, true, false));
-        Assert.Equal("""{"name":"KittyKart","recipes":[{"recipeId":7,"items":2}],"skipIfEnough":true,"skipFinalIfEnough":false,"useAllHq":false,"repair":true,"extractMateria":false}""", json);
+        var json = GatherBuddyMessages.CraftRequest([new() { RecipeId = 7, Quantity = 3, Made = 1 }, new() { RecipeId = 8, Quantity = 1, Made = 1 }], new(false));
+        Assert.Equal("""{"name":"KittyKart","recipes":[{"recipeId":7,"items":2}],"skipIfEnough":true,"skipFinalIfEnough":false,"useAllHq":false}""", json);
         Assert.Equal("""{"name":"KittyKart","items":[{"itemId":5,"quantity":9}],"gilOnly":true}""", GatherBuddyMessages.VendorRequest([new() { ItemId = 5, Required = 9, Missing = 4 }]));
     }
 

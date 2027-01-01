@@ -77,8 +77,8 @@ public sealed class Plugin : IDalamudPlugin
         this.GatherBuddy = new GatherBuddy(PluginInterface, Log);
         this.Navigation = new Navigation(PluginInterface, Log);
         this.Hunter = new Hunter(this.Navigation, this.OriginOf);
-        this.Shopper = new Shopper(this.GatherBuddy, this.Hunter, this.OriginOf, InBag, () => this.List,
-            () => new CraftOptions(this.Config.UseHqIngredients, this.Config.Repair, this.Config.ExtractMateria, this.Config.CatchFish && this.CantFish == null), this.SaveProgress);
+        this.Shopper = new Shopper(this.GatherBuddy, this.Hunter, this.OriginOf, InBag, OnPlayer, () => this.List,
+            () => new CraftOptions(this.Config.UseHqIngredients, this.Config.CatchFish && this.CantFish == null), this.SaveProgress, Hunter.BusyWith);
         if (this.Config.Shared != null)
         {
             if (this.Config.CraftingRun.Length == 0) this.Config.Shared.Making = []; // Nothing is being crafted any more.
@@ -86,7 +86,7 @@ public sealed class Plugin : IDalamudPlugin
         }
 
         foreach (var goodbye in this.Config.Goodbyes) this.SayGoodbye(goodbye);
-        this.Shopper.PickUpCrafting(this.Config.CraftingRun);
+        this.Shopper.PickUpCrafting(this.Config.CraftingRun, this.Config.CraftingNotes);
 
         this.cart = new CartWindow(this);
         this.windows.AddWindow(this.cart);
@@ -105,8 +105,9 @@ public sealed class Plugin : IDalamudPlugin
 
     public void Dispose()
     {
-        // A crafting run carries on in GatherBuddy Reborn and is picked up again on the next load.
         Framework.Update -= this.OnUpdate;
+        // Crafting carries on in GatherBuddy Reborn and is picked up again on the next load. Nobody would look after the other trips.
+        if (this.Shopper.Stage is not (Stage.Idle or Stage.Crafting)) this.Shopper.Stop();
         this.Hunter.Stop();
         this.Shared?.Dispose();
         foreach (var farewell in this.farewells) farewell.Dispose();
@@ -134,10 +135,41 @@ public sealed class Plugin : IDalamudPlugin
         }
     }
 
+    /// <summary>Not what's worn or in the armoury chest, because GatherBuddy Reborn won't craft with that either.</summary>
     private static unsafe int InBag(uint itemId)
     {
         var bags = InventoryManager.Instance();
-        return bags == null ? 0 : bags->GetInventoryItemCount(itemId) + bags->GetInventoryItemCount(itemId, isHq: true);
+        return bags == null ? 0 : bags->GetInventoryItemCount(itemId, isHq: false, checkEquipped: false, checkArmory: false) + bags->GetInventoryItemCount(itemId, isHq: true, checkEquipped: false, checkArmory: false);
+    }
+
+    private static readonly InventoryType[] Bags = [InventoryType.Inventory1, InventoryType.Inventory2, InventoryType.Inventory3, InventoryType.Inventory4];
+    private static readonly InventoryType[] Gear =
+    [
+        InventoryType.EquippedItems,
+        InventoryType.ArmoryMainHand, InventoryType.ArmoryOffHand, InventoryType.ArmoryHead, InventoryType.ArmoryBody, InventoryType.ArmoryHands,
+        InventoryType.ArmoryLegs, InventoryType.ArmoryFeets, InventoryType.ArmoryEar, InventoryType.ArmoryNeck, InventoryType.ArmoryWrist, InventoryType.ArmoryRings,
+    ];
+
+    /// <summary>Counts crafted things wherever they ended up, in any quality, collectables too.</summary>
+    private static int? OnPlayer(uint itemId) => Count(Bags, itemId) + Count(Gear, itemId);
+
+    /// <summary>Worn or in the armoury chest, where it can't be crafted with.</summary>
+    public static bool IsPutAway(uint itemId) => Count(Gear, itemId) > 0;
+
+    private static unsafe int? Count(InventoryType[] pockets, uint itemId)
+    {
+        if (!BagReadable()) return null;
+        var bags = InventoryManager.Instance();
+        var count = 0;
+        foreach (var pocket in pockets)
+        {
+            var container = bags->GetInventoryContainer(pocket);
+            if (container == null || !container->IsLoaded) return null;
+            for (var i = 0; i < container->Size; i++)
+                if (container->GetInventorySlot(i) is var slot && slot != null && slot->ItemId == itemId) count += (int)slot->Quantity;
+        }
+
+        return count;
     }
 
     // ---- sharing -----------------------------------------------------------------------------------
@@ -152,6 +184,8 @@ public sealed class Plugin : IDalamudPlugin
             return;
         }
 
+        // Switching lists in the meantime mustn't change what gets shared.
+        var entries = this.Config.Entries.Where(e => !e.Done).Select(e => (e.RecipeId, e.Remaining)).ToList();
         (this.StartingToShare, this.SharingProblem) = (true, null);
         _ = Start();
 
@@ -172,6 +206,7 @@ public sealed class Plugin : IDalamudPlugin
 
             await Framework.RunOnFrameworkThread(() =>
             {
+                if (this.closing.IsCancellationRequested) return;
                 this.StartingToShare = false;
                 if (code == null)
                 {
@@ -179,7 +214,7 @@ public sealed class Plugin : IDalamudPlugin
                     return;
                 }
 
-                this.toShare = this.Config.Entries.Where(e => !e.Done).Select(e => (e.RecipeId, e.Remaining)).ToList();
+                this.toShare = entries;
                 if (!this.Join(code)) this.toShare = null;
             }).ConfigureAwait(false);
         }
@@ -228,7 +263,7 @@ public sealed class Plugin : IDalamudPlugin
     }
 
     /// <summary>Saves what's left of the shared list with your own lists.</summary>
-    public bool KeepShared() => this.Shared is { } shared && this.Config.Lists.KeepCopy($"Shared {ShareServer.Pretty(shared.Code)}", shared.Entries);
+    public bool KeepShared() => this.Shared is { } shared && this.Config.Lists.KeepCopy($"Shared {ShareServer.Pretty(shared.Code)}", shared.Copy());
 
     private List<(uint RecipeId, int Quantity)>? toShare;
 
@@ -277,7 +312,8 @@ public sealed class Plugin : IDalamudPlugin
                 Name = item?.Name.ExtractText() ?? $"Item {itemId}",
                 Marketable = item?.ItemSearchCategory.RowId > 0,
                 VendorBuyable = origin.SoldForGil,
-                Source = item?.ItemUICategory.RowId == SeafoodCategory ? "Fish" : "",
+                // Miners dig up a shellfish too, and that one needs no bait.
+                Source = item?.ItemUICategory.RowId == SeafoodCategory && !Data.GetExcelSheet<Lumina.Excel.Sheets.GatheringItem>().Any(g => g.Item.RowId == itemId) ? "Fish" : "",
                 VulcanGathers = this.GatherBuddy.CanGather(itemId),
             };
             // Ask again later if something wasn't ready yet.
@@ -300,12 +336,13 @@ public sealed class Plugin : IDalamudPlugin
 
     public void Begin()
     {
-        if (this.SourcesReady) this.Shopper.Begin();
+        // A new shared list only opens while the kitty is home.
+        if (this.SourcesReady && !this.StartingToShare) this.Shopper.Begin();
     }
 
     private void SaveProgress()
     {
-        this.Config.CraftingRun = this.Shopper.CraftingRunId;
+        (this.Config.CraftingRun, this.Config.CraftingNotes) = (this.Shopper.CraftingRunId, this.Shopper.CraftingNotes);
         this.Config.Save();
     }
 

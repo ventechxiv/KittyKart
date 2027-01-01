@@ -19,6 +19,9 @@ public sealed class SharedListSettings
     /// <summary>What the running crafting run was asked to make, by recipe.</summary>
     public Dictionary<uint, int> Making { get; set; } = [];
 
+    /// <summary>The list as last seen, in case it's gone by the next time the game starts.</summary>
+    public List<CartEntry> LastSeen { get; set; } = [];
+
     /// <summary>Finished crafts the server hasn't confirmed yet.</summary>
     public List<FinishedCraft> Unsent { get; set; } = [];
 
@@ -59,6 +62,7 @@ public sealed class SharedList : IShoppingList, IDisposable
     private static readonly TimeSpan CountEvery = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan SettleTime = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan ResendEvery = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan AnswerWithin = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan ProblemFor = TimeSpan.FromSeconds(10);
 
     /// <summary>Errors after which this list can't be used any more.</summary>
@@ -73,6 +77,7 @@ public sealed class SharedList : IShoppingList, IDisposable
     private readonly Action save;
     private readonly Dictionary<int, Member> members = [];
     private readonly Dictionary<uint, Gain> gains = [];
+    private readonly Dictionary<uint, (int Quantity, DateTime At)> changed = [];
     private List<CartEntry> entries = [];
     private HashSet<uint> everything = [];
     private List<Need>? worked;
@@ -107,12 +112,21 @@ public sealed class SharedList : IShoppingList, IDisposable
     /// <summary>The last thing the server wouldn't do. Goes away by itself.</summary>
     public string? Problem { get; private set; }
 
-    public IReadOnlyList<CartEntry> Entries => this.entries;
+    /// <summary>Counts what you just made, even before the server has heard about it.</summary>
+    public IReadOnlyList<CartEntry> Entries => !this.Loaded || this.settings.Unsent.Count == 0 ? this.entries : this.Copy();
+
+    /// <summary>A copy of the list that also counts crafts the server hasn't confirmed.</summary>
+    public List<CartEntry> Copy() => (this.Loaded ? this.entries : this.settings.LastSeen).Select(e => new CartEntry
+    {
+        RecipeId = e.RecipeId, ItemId = e.ItemId, Quantity = e.Quantity,
+        Made = Math.Min(e.Quantity, e.Made + this.settings.Unsent.Sum(c => c.Made.GetValueOrDefault(e.RecipeId))),
+    }).ToList();
+
     public IEnumerable<Member> Members => this.members.Values.OrderBy(m => m.Id);
     public Member? Me => this.members.GetValueOrDefault(this.me);
 
     /// <summary>Everything still needed, raw and half-made.</summary>
-    public IReadOnlyList<Need> Needs => this.worked ??= this.needs.Of(this.entries, id => (int)Math.Min(int.MaxValue, this.members.Values.Sum(m => (long)m.Have.GetValueOrDefault(id))));
+    public IReadOnlyList<Need> Needs => this.worked ??= this.needs.Of(this.Entries, id => (int)Math.Min(int.MaxValue, this.members.Values.Sum(m => (long)m.Have.GetValueOrDefault(id))));
 
     public IReadOnlyList<PlanMaterial> TeamMaterials => this.Needs.Where(n => !n.Crafted).Select(n =>
     {
@@ -132,7 +146,19 @@ public sealed class SharedList : IShoppingList, IDisposable
     // ---- changes -----------------------------------------------------------------------------------
 
     public void Add(IEnumerable<(uint RecipeId, int Quantity)> wanted) => this.Send(new { t = "add", entries = wanted.Select(w => new { r = w.RecipeId, q = Math.Clamp(w.Quantity, 1, CartEntry.Most) }) });
-    public void SetQuantity(uint recipeId, int quantity) => this.Send(new { t = "set", r = recipeId, q = Math.Clamp(quantity, 1, CartEntry.Most) });
+    public void SetQuantity(uint recipeId, int quantity)
+    {
+        quantity = Math.Clamp(quantity, 1, CartEntry.Most);
+        this.changed[recipeId] = (quantity, this.now);
+        this.Send(new { t = "set", r = recipeId, q = quantity });
+    }
+
+    /// <summary>
+    /// How many to make, to show and count on from. For a moment that's what you just set, because answers to earlier clicks
+    /// may still be on their way.
+    /// </summary>
+    public int QuantityOf(CartEntry entry) => this.changed.TryGetValue(entry.RecipeId, out var set) && this.now - set.At < AnswerWithin ? set.Quantity : entry.Quantity;
+
     public void Remove(uint recipeId) => this.Send(new { t = "drop", r = recipeId });
     public void ClearFinished() => this.Send(new { t = "clear" });
     public void Claim(IEnumerable<uint> items, bool on) => this.Send(new { t = "claim", items, on });
@@ -154,13 +180,7 @@ public sealed class SharedList : IShoppingList, IDisposable
     {
         this.held = this.Me is { } self ? new(self.Have) : [];
         this.nextCount = default;
-        this.settings.Making = this.entries.Where(e => !e.Done).ToDictionary(e => e.RecipeId, e => e.Remaining);
-        this.save();
-    }
-
-    public void CraftingLost()
-    {
-        this.CraftingEnded();
+        this.settings.Making = this.Entries.Where(e => !e.Done).ToDictionary(e => e.RecipeId, e => e.Remaining);
         this.save();
     }
 
@@ -169,21 +189,14 @@ public sealed class SharedList : IShoppingList, IDisposable
         (this.settings.Making, this.held, this.nextCount) = ([], null, default);
     }
 
-    public void CrossOff(RunReply result)
+    public void CrossOff(IReadOnlyDictionary<uint, int> made)
     {
-        var made = new Dictionary<uint, int>();
-        foreach (var item in result.Items)
-        {
-            // Something made for this list can be used up by another recipe on it, so a finished run counts as all made.
-            var count = result.Completed && !item.Skipped && this.settings.Making.TryGetValue(item.RecipeId, out var asked) ? asked : item.GainedNq + item.GainedHq;
-            if (count > 0) made[item.RecipeId] = Math.Min(count, CartEntry.Most);
-        }
-
         this.CraftingEnded();
         if (made.Count > 0)
         {
-            var craft = new FinishedCraft { Id = Guid.NewGuid().ToString("N"), Made = made };
+            var craft = new FinishedCraft { Id = Guid.NewGuid().ToString("N"), Made = made.ToDictionary(m => m.Key, m => Math.Min(m.Value, CartEntry.Most)) };
             this.settings.Unsent.Add(craft);
+            this.worked = null;
             this.SendCrafts();
         }
 
@@ -223,8 +236,9 @@ public sealed class SharedList : IShoppingList, IDisposable
         {
             this.Connected = false;
             this.reported = null;
+            this.changed.Clear();
             foreach (var m in this.members.Values) m.Online = false;
-            if (next.CloseCode == 4000) this.Ended = "This shared list was opened somewhere else with the same settings.";
+            if (next.CloseCode == 4000) this.End("This shared list was opened somewhere else with the same settings.");
             return;
         }
 
@@ -253,7 +267,13 @@ public sealed class SharedList : IShoppingList, IDisposable
                 this.SetEntries(message.Entries);
                 break;
             case "member" when message.Member is { } member:
-                if (this.members.TryGetValue(member.Id, out var before)) this.NoteGains(before, member.Have);
+                if (this.members.TryGetValue(member.Id, out var before))
+                {
+                    // Our own bag is counted here. What comes back from the server may be older than that.
+                    if (member.Id == this.me) member.Have = before.Have;
+                    else this.NoteGains(before, member.Have);
+                }
+
                 this.members[member.Id] = member;
                 this.worked = null;
                 break;
@@ -263,22 +283,33 @@ public sealed class SharedList : IShoppingList, IDisposable
                 break;
             case "ok":
                 this.settings.Unsent.RemoveAll(c => c.Id == message.Op);
+                this.worked = null;
                 this.save();
                 break;
             case "error" when Final.Contains(message.Code ?? ""):
-                (this.Ended, this.Connected) = (message.Text ?? "This shared list can't be used any more.", false);
+                this.End(message.Text ?? "This shared list can't be used any more.");
                 break;
             case "error":
                 (this.Problem, this.problemSince) = (message.Text, this.now);
+                this.changed.Clear();
                 // Whatever was turned down has to be counted again.
                 this.reported = null;
                 break;
         }
     }
 
+    /// <summary>Hangs up, or the link would keep coming back for as long as the crafting takes.</summary>
+    private void End(string why)
+    {
+        (this.Ended, this.Connected) = (why, false);
+        this.link.Dispose();
+    }
+
     private void SetEntries(List<Entry>? list)
     {
         this.entries = (list ?? []).Select(e => new CartEntry { RecipeId = e.R, ItemId = this.recipeOf(e.R)?.ItemId ?? 0, Quantity = e.Q, Made = e.M }).ToList();
+        this.settings.LastSeen = this.entries;
+        this.save();
         var all = this.needs.Everything(this.entries);
         if (!all.IsSubsetOf(this.everything)) this.newsAfter = this.now + SettleTime;
         this.everything = all;

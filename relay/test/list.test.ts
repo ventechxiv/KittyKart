@@ -159,7 +159,7 @@ describe("shared list", () => {
   it("turns away bad messages without breaking the list", async () => {
     const miso = await join("Miso");
     await say(miso, { t: "add", entries: [{ r: 100, q: 5 }] });
-    const bad = [{ t: "add", entries: [{ r: 1, q: -1 }] }, { t: "add", entries: [null] }, { t: "have", items: { __proto__: 1, x: 1 } }, { t: "have", items: { 5: 1.5 } }, { t: "claim", items: ["5"], on: true }, { t: "made", items: [] }, { t: "nope" }];
+    const bad = [{ t: "add", entries: [{ r: 1, q: -1 }] }, { t: "add", entries: [null] }, { t: "have", items: { __proto__: 1, x: 1 } }, { t: "have", items: { 5: 1.5 } }, { t: "have", items: { 9999999999: 1 } }, { t: "claim", items: ["5"], on: true }, { t: "made", items: [] }, { t: "nope" }];
     for (const msg of bad) await say(miso, msg);
     await room.onMessage(miso, "{");
     await room.onMessage(miso, "null");
